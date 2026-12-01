@@ -1,0 +1,386 @@
+import SwiftUI
+import UIKit
+import Photos
+import ImageIO
+
+@MainActor
+private final class ExportModel: ObservableObject {
+    enum Prompt: Identifiable {
+        case deleteIntent, deleteSubset, notice(String)
+        var id: String {
+            switch self {
+            case .deleteIntent: return "intent"
+            case .deleteSubset: return "subset"
+            case .notice(let text): return text
+            }
+        }
+    }
+
+    @Published var result: ExportResult?
+    @Published var generating = false
+    @Published var busy = false
+    @Published var saved = false
+    @Published var deleted = false
+    @Published var error: String?
+    @Published var prompt: Prompt?
+    @Published var selectedQuality = 1
+    private var generation: Task<Void, Never>?
+    private(set) var deletionAssets: [PHAsset] = []
+
+    deinit {
+        generation?.cancel()
+        if let directory = result?.directory { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    func cancelRender() {
+        generation?.cancel()
+        generation = nil
+        generating = false
+    }
+
+    func generate(draft: CollageDraft, metadata: MetadataChoice) {
+        cancelRender()
+        if let old = result { try? FileManager.default.removeItem(at: old.directory) }
+        result = nil
+        saved = false
+        deleted = false
+        error = nil
+        generating = true
+        generation = Task { [weak self] in
+            do {
+                let output = try await CollageExporter.render(draft: draft, metadata: metadata)
+                guard !Task.isCancelled, let self else {
+                    try? FileManager.default.removeItem(at: output.directory)
+                    return
+                }
+                self.result = output
+                self.selectedQuality = 1
+                self.generating = false
+                self.generation = nil
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.error = error.localizedDescription
+                self.generating = false
+                self.generation = nil
+            }
+        }
+    }
+
+    func save(askDelete: Bool) {
+        guard !busy, !generating, let result,
+              let candidate = result.candidates.first(where: { $0.id == selectedQuality }) else { return }
+        busy = true
+        error = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await PhotosService.save(url: candidate.url)
+                saved = true
+                if askDelete && !deleted { prompt = .deleteIntent }
+            } catch {
+                // Keep the exact candidate files and zoom preview for a retry.
+                self.error = "保存失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func findDeletionCandidates(draft: CollageDraft) {
+        guard saved, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                deletionAssets = try await PhotosService.deletionCandidates(photos: draft.placements.map(\.photo))
+                prompt = deletionAssets.isEmpty
+                    ? .notice("没有可删除的原图。系统未提供标识或未允许访问；已保存的拼图不受影响。")
+                    : .deleteSubset
+            } catch {
+                prompt = .notice("无法读取本次原图：\(error.localizedDescription)。已保存的拼图不受影响。")
+            }
+        }
+    }
+
+    func deleteOriginals() {
+        guard saved, !busy, !deletionAssets.isEmpty else { return }
+        busy = true
+        let assets = deletionAssets
+        deletionAssets = []
+        Task {
+            defer { busy = false }
+            do {
+                try await PhotosService.delete(assets: assets)
+                deleted = true
+                prompt = .notice("原图已删除，拼图已保留。")
+            } catch {
+                prompt = .notice("未删除原图：\(error.localizedDescription)。已保存的拼图不受影响。")
+            }
+        }
+    }
+}
+
+struct ExportView: View {
+    let draft: CollageDraft
+    @StateObject private var model = ExportModel()
+    @AppStorage(Preferences.askDelete) private var askDelete = true
+    @AppStorage(Preferences.askMetadata) private var askMetadata = true
+    @State private var metadata = MetadataChoice()
+    @State private var showingMetadata = false
+    @State private var started = false
+
+    var body: some View {
+        GeometryReader { viewport in
+        ScrollView {
+        VStack(spacing: 12) {
+            if let result = model.result {
+                Text("\(Int(result.pixelSize.width)) × \(Int(result.pixelSize.height)) 像素")
+                    .font(.headline).accessibilityIdentifier("export-dimensions")
+                if result.upscaled {
+                    Text("源照片较小，已放大至最小导出尺寸。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("JPEG 档位", selection: $model.selectedQuality) {
+                    ForEach(result.candidates) { candidate in
+                        Text(candidate.name).tag(candidate.id)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("export-quality")
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(result.candidates) { candidate in
+                        VStack(spacing: 2) {
+                            Text(candidate.name).fontWeight(candidate.id == model.selectedQuality ? .bold : .regular)
+                            Text(ByteCountFormatter.string(fromByteCount: candidate.bytes, countStyle: .file))
+                            Text("\(candidate.bytes) 字节")
+                        }
+                        .font(.caption)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("export-candidate-\(candidate.id)")
+                    }
+                }
+                if let candidate = result.candidates.first(where: { $0.id == model.selectedQuality }) {
+                    Text("\(ByteCountFormatter.string(fromByteCount: candidate.bytes, countStyle: .file))（\(candidate.bytes) 字节）")
+                        .font(.subheadline).accessibilityIdentifier("export-bytes")
+                    JPEGZoomView(url: candidate.url)
+                        .frame(height: max(240, viewport.size.height - 430))
+                        .accessibilityIdentifier("export-preview")
+                    Text("双指缩放、拖动查看实际 JPEG；三档构图与像素尺寸相同。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if model.generating {
+                Spacer()
+                ProgressView("正在生成三档 JPEG…")
+                Spacer()
+            } else {
+                ContentUnavailableView("尚无预览", systemImage: "photo", description: Text("请生成 JPEG 后保存。"))
+            }
+            if let error = model.error {
+                Text(error).foregroundStyle(.red).font(.callout)
+                    .accessibilityIdentifier("export-error")
+                if model.result == nil {
+                    Button("重新生成") { model.generate(draft: draft, metadata: metadata) }
+                        .disabled(model.generating || model.busy)
+                }
+            }
+            if model.saved {
+                Label("拼图已保存到相册", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green).accessibilityIdentifier("export-saved")
+                if !model.deleted {
+                    Button("删除本次原图", role: .destructive) { model.prompt = .deleteIntent }
+                        .accessibilityIdentifier("delete-originals")
+                        .disabled(model.busy)
+                }
+            }
+            Button {
+                model.save(askDelete: askDelete)
+            } label: {
+                HStack {
+                    if model.busy { ProgressView() }
+                    Text(model.saved ? "再次保存当前档位" : "保存当前档位到相册")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.result == nil || model.generating || model.busy)
+            .accessibilityIdentifier("export-save")
+        }
+        .padding()
+        }
+        }
+        .navigationTitle("预览与保存")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if askMetadata {
+                Button("照片信息") { showingMetadata = true }
+                    .disabled(model.busy || model.generating)
+                    .accessibilityIdentifier("export-metadata")
+            }
+        }
+        .task {
+            guard !started else { return }
+            started = true
+            if askMetadata { showingMetadata = true }
+            else { model.generate(draft: draft, metadata: MetadataChoice()) }
+        }
+        .onDisappear { model.cancelRender() }
+        .sheet(isPresented: $showingMetadata) {
+            MetadataSelectionView(draft: draft) { choice in
+                metadata = choice
+                showingMetadata = false
+                model.generate(draft: draft, metadata: choice)
+            }
+            .interactiveDismissDisabled()
+        }
+        .alert(item: $model.prompt) { prompt in
+            switch prompt {
+            case .deleteIntent:
+                return Alert(title: Text("是否删除本次原图？"),
+                             message: Text("默认保留。只有继续才会请求访问原图；删除还需系统确认。"),
+                             primaryButton: .destructive(Text("查看可删除原图")) { model.findDeletionCandidates(draft: draft) },
+                             secondaryButton: .cancel(Text("保留原图")))
+            case .deleteSubset:
+                return Alert(title: Text("确认删除可访问的原图？"),
+                             message: Text("本次 \(draft.placements.count) 张照片中，可删除 \(model.deletionAssets.count) 张（重复标识已合并）。仅删除此子集，其余原图保留。系统将再次确认。"),
+                             primaryButton: .destructive(Text("删除这 \(model.deletionAssets.count) 张")) { model.deleteOriginals() },
+                             secondaryButton: .cancel(Text("保留原图")))
+            case .notice(let text):
+                return Alert(title: Text("原图处理"), message: Text(text), dismissButton: .default(Text("好")))
+            }
+        }
+    }
+}
+
+private struct MetadataSelectionView: View {
+    let draft: CollageDraft
+    let completion: (MetadataChoice) -> Void
+    @State private var source = -1
+    @State private var includeDate = false
+    @State private var includeGPS = false
+
+    private var photo: PhotoInput? {
+        draft.placements.indices.contains(source) ? draft.placements[source].photo : nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("默认不写入照片信息。若需要，请明确选择一张来源，并分别勾选可用字段。不会组合多张照片的位置，也不会复制设备标识。")
+                    Picker("信息来源", selection: $source) {
+                        Text("请选择来源照片").tag(-1)
+                        ForEach(draft.placements.indices, id: \.self) { index in
+                            Text("照片 \(index + 1)").tag(index)
+                        }
+                    }
+                    .accessibilityIdentifier("metadata-source")
+                    if let photo {
+                        Image(uiImage: photo.thumbnail).resizable().scaledToFit().frame(height: 140)
+                    }
+                }
+                Section("可选信息") {
+                    Toggle("拍摄时间", isOn: $includeDate).disabled(photo?.captureDate == nil)
+                        .accessibilityIdentifier("metadata-date")
+                    Text(photo?.captureDate ?? "系统未交付拍摄时间")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle("GPS 位置", isOn: $includeGPS).disabled(!hasGPS)
+                        .accessibilityIdentifier("metadata-gps")
+                    Text(gpsDescription).font(.caption).foregroundStyle(.secondary)
+                    Text("信息只能从已选文件读取；不可用时不会申请全库访问权限。")
+                        .font(.caption)
+                }
+                Section {
+                    Button("不写入信息，生成预览") { completion(MetadataChoice()) }
+                        .accessibilityIdentifier("metadata-none")
+                    Button("使用所选信息，生成预览") {
+                        completion(MetadataChoice(sourceIndex: source, includeDate: includeDate, includeGPS: includeGPS))
+                    }
+                    .disabled(source < 0 || (!includeDate && !includeGPS))
+                    .accessibilityIdentifier("metadata-apply")
+                }
+            }
+            .navigationTitle("是否写入照片信息？")
+            .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: source) { _, _ in
+                includeDate = false
+                includeGPS = false
+            }
+        }
+    }
+
+    private var hasGPS: Bool {
+        guard let gps = photo?.gps else { return false }
+        return gps[kCGImagePropertyGPSLatitude as String] != nil
+            && gps[kCGImagePropertyGPSLongitude as String] != nil
+    }
+
+    private var gpsDescription: String {
+        guard let gps = photo?.gps,
+              let latitude = gps[kCGImagePropertyGPSLatitude as String],
+              let longitude = gps[kCGImagePropertyGPSLongitude as String] else { return "系统未交付可用 GPS 位置" }
+        let latitudeRef = gps[kCGImagePropertyGPSLatitudeRef as String] as? String ?? ""
+        let longitudeRef = gps[kCGImagePropertyGPSLongitudeRef as String] as? String ?? ""
+        return "纬度 \(latitude)° \(latitudeRef)，经度 \(longitude)° \(longitudeRef)"
+    }
+}
+
+private struct JPEGZoomView: UIViewRepresentable {
+    let url: URL
+    func makeUIView(context: Context) -> JPEGScrollView { JPEGScrollView() }
+    func updateUIView(_ view: JPEGScrollView, context: Context) { view.load(url: url) }
+}
+
+private final class JPEGScrollView: UIScrollView, UIScrollViewDelegate {
+    private let imageView = UIImageView()
+    private var loadedURL: URL?
+    private var previousBounds = CGSize.zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        backgroundColor = .secondarySystemBackground
+        showsVerticalScrollIndicator = true
+        showsHorizontalScrollIndicator = true
+        imageView.contentMode = .scaleToFill
+        addSubview(imageView)
+        isAccessibilityElement = true
+        accessibilityTraits = .image
+        accessibilityIdentifier = "export-preview"
+        accessibilityLabel = "实际 JPEG 预览，可双指缩放和拖动"
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func load(url: URL) {
+        guard url != loadedURL else { return }
+        loadedURL = url
+        let previousSize = imageView.image?.size
+        imageView.image = UIImage(contentsOfFile: url.path)
+        guard let image = imageView.image else { return }
+        if image.size != previousSize {
+            zoomScale = 1
+            imageView.frame = CGRect(origin: .zero, size: image.size)
+            contentSize = image.size
+            previousBounds = .zero
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let image = imageView.image, bounds.width > 0, bounds.height > 0 else { return }
+        if previousBounds != bounds.size {
+            previousBounds = bounds.size
+            minimumZoomScale = min(bounds.width / image.size.width, bounds.height / image.size.height)
+            maximumZoomScale = max(4, minimumZoomScale * 8)
+            zoomScale = minimumZoomScale
+        }
+        centerImage()
+    }
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { centerImage() }
+    private func centerImage() {
+        let horizontal = max(0, (bounds.width - imageView.frame.width) / 2)
+        let vertical = max(0, (bounds.height - imageView.frame.height) / 2)
+        contentInset = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
+        accessibilityValue = String(format: "%.3f", zoomScale)
+    }
+}

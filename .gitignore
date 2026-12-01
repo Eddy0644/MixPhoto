@@ -1,0 +1,7 @@
+build/
+*.ipa
+*.ipa.sha256
+*.xcresult/
+xcuserdata/
+.DS_Store
+__pycache__/

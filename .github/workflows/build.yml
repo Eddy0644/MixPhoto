@@ -1,0 +1,67 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mixphoto-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          python3 scripts/make_assets.py
+          DEVICE=$(xcrun simctl create MixPhoto-CI com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-18-5)
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl addmedia "$DEVICE" build/fixtures/First.png build/fixtures/Second.png
+          python3 scripts/check_saved_photos.py before "$DEVICE"
+      - name: Tests
+        run: |
+          set -euo pipefail
+          xcodebuild test -project MixPhoto.xcodeproj -scheme MixPhoto -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath build/simulator -resultBundlePath build/Tests.xcresult CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/tests.log
+          python3 scripts/check_saved_photos.py after "$DEVICE"
+      - name: Screenshots
+        if: always()
+        run: |
+          mkdir -p build/screenshots
+          xcrun simctl io "$DEVICE" screenshot build/screenshots/current.png || true
+          if [ -d build/Tests.xcresult ]; then
+            xcrun xcresulttool export attachments --path build/Tests.xcresult --output-path build/screenshots || true
+          fi
+      - name: Device
+        run: |
+          set -euo pipefail
+          xcodebuild -project MixPhoto.xcodeproj -scheme MixPhoto -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/device CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee build/device.log
+          mkdir -p build/package/Payload
+          cp -R build/device/Build/Products/Release-iphoneos/MixPhoto.app build/package/Payload/
+          (cd build/package && zip -qry ../../MixPhoto.ipa Payload)
+          python3 scripts/verify_ipa.py MixPhoto.ipa
+          shasum -a 256 MixPhoto.ipa > MixPhoto.ipa.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MixPhoto-unsigned
+          path: |
+            MixPhoto.ipa
+            MixPhoto.ipa.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Verification
+          path: |
+            build/*.log
+            build/screenshots
+            build/Tests.xcresult
+          retention-days: 7

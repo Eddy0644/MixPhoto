@@ -1,0 +1,297 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct CatalogView: View {
+    @StateObject private var store = TemplateStore()
+    @State private var count = 2
+    @State private var pickerTemplate: CollageTemplate?
+    @State private var draft: CollageDraft?
+    @State private var showEditor = false
+    @State private var showImports = false
+    @State private var showSettings = false
+    @State private var pickerError: String?
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("选择照片数量和布局，再按顺序选择照片。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Picker("照片数量", selection: $count) {
+                        ForEach(2...6, id: \.self) { Text("\($0) 张").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("template-count")
+                    if let message = store.loadError {
+                        Text(message).font(.footnote).foregroundStyle(.red)
+                    }
+                    let entries = store.catalog.filter { $0.template.cells.count == count }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 14)], spacing: 14) {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            Button {
+                                draft = nil
+                                pickerError = nil
+                                pickerTemplate = entry.template
+                            } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    TemplateThumbnail(template: entry.template)
+                                        .frame(height: 125)
+                                    Text(entry.template.name).font(.headline).lineLimit(2)
+                                    Text(entry.sourceName).font(.caption).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                                .background(.background, in: RoundedRectangle(cornerRadius: 14))
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(.quaternary))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(entry.template.name)，\(count) 张照片，\(entry.sourceName)")
+                            .accessibilityIdentifier("template-\(index)")
+                        }
+                    }
+                }.padding()
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("MixPhoto")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("导入", systemImage: "square.and.arrow.down") { showImports = true }
+                        .accessibilityIdentifier("catalog-import")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("设置", systemImage: "gearshape") { showSettings = true }
+                        .accessibilityIdentifier("settings-open")
+                }
+            }
+            .sheet(item: $pickerTemplate, onDismiss: {
+                if let pickerError { error = pickerError }
+                else if draft != nil { showEditor = true }
+            }) { template in
+                PhotoPicker(count: template.cells.count, completion: { photos in
+                    draft = CollageDraft(template: template, ratio: template.ratio, placements: photos.map { PhotoPlacement(photo: $0) })
+                }, failure: { message in pickerError = message })
+            }
+            .sheet(isPresented: $showImports) { TemplateImportView(store: store) }
+            .sheet(isPresented: $showSettings) { MixPhotoSettingsView() }
+            .navigationDestination(isPresented: $showEditor) {
+                if let draft { EditorView(draft: draft) }
+            }
+            .onChange(of: showEditor) { _, visible in if !visible { draft = nil } }
+            .alert("无法选择照片", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("好", role: .cancel) { error = nil }
+            } message: { Text(error ?? "") }
+        }
+    }
+}
+
+private struct TemplateThumbnail: View {
+    let template: CollageTemplate
+    private let colors: [Color] = [.blue, .orange, .mint, .purple, .pink, .teal]
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = min(geometry.size.width, geometry.size.height * CGFloat(template.ratio))
+            let height = width / CGFloat(template.ratio)
+            ZStack(alignment: .topLeading) {
+                Color.white
+                ForEach(Array(template.cells.enumerated()), id: \.offset) { index, cell in
+                    Rectangle()
+                        .fill(colors[index % colors.count].gradient)
+                        .overlay(Rectangle().strokeBorder(.white, lineWidth: 1.5))
+                        .frame(width: width * CGFloat(cell[2]), height: height * CGFloat(cell[3]))
+                        .offset(x: width * CGFloat(cell[0]), y: height * CGFloat(cell[1]))
+                }
+            }
+            .frame(width: width, height: height)
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct MixPhotoSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(Preferences.askDelete) private var askDelete = true
+    @AppStorage(Preferences.askMetadata) private var askMetadata = true
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("保存后询问删除原图", isOn: $askDelete)
+                        .accessibilityIdentifier("settings-ask-delete")
+                } footer: {
+                    Text("默认保留原图。关闭后只跳过询问，绝不会自动删除；保存成功后仍可主动删除本次原图。")
+                }
+                Section {
+                    Toggle("导出时询问照片信息", isOn: $askMetadata)
+                        .accessibilityIdentifier("settings-ask-metadata")
+                } footer: {
+                    Text("关闭代表不写入照片信息。开启后仍默认不写；只有明确选择某一张源图的拍摄时间或位置才会写入。不会申请定位权限。")
+                }
+                Section("隐私") {
+                    Text("选照片使用系统选择器。模板订阅只下载布局 JSON，不上传照片，不使用 Cookie；保存与删除分别请求相册权限。")
+                }
+            }
+            .navigationTitle("设置")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.accessibilityIdentifier("settings-done") } }
+        }
+    }
+}
+
+private struct TemplateImportView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: TemplateStore
+    @State private var text = ""
+    @State private var subscriptionURL = ""
+    @State private var showFile = false
+    @State private var busy = false
+    @State private var error: String?
+    @State private var status: String?
+    @State private var replacement: CollageTemplate?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if busy {
+                    Section { ProgressView("正在读取与验证…").accessibilityIdentifier("import-loading") }
+                }
+                if let status { Section { Text(status).foregroundStyle(.green).accessibilityIdentifier("import-status") } }
+                if let loadError = store.loadError { Section { Text(loadError).foregroundStyle(.red) } }
+                Section {
+                    TextEditor(text: $text)
+                        .frame(minHeight: 140)
+                        .font(.system(.footnote, design: .monospaced))
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .accessibilityLabel("单模板 JSON")
+                        .accessibilityIdentifier("import-json")
+                    Button("导入粘贴的模板") { importText() }
+                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("import-text")
+                    Button("从 JSON 文件导入", systemImage: "doc") { showFile = true }
+                        .accessibilityIdentifier("import-file")
+                } header: { Text("单模板 · 最大 1 MiB") } footer: { Text("同一来源的相同 id 会先询问是否替换；取消不会修改模板。") }
+                Section("完整示例") {
+                    Text(TemplateLibrary.example).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    Button("复制示例", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = TemplateLibrary.example
+                        status = "示例已复制。"
+                    }.accessibilityIdentifier("import-copy-example")
+                    Text("cells 使用左上原点的 [x,y,width,height]，范围 0–1；允许留白，不允许内部重叠，2–6 格。aspect 为宽和高。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section {
+                    TextField("https://example.com/templates.json", text: $subscriptionURL)
+                        .keyboardType(.URL).textContentType(.URL)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .accessibilityIdentifier("subscription-url")
+                    Button("添加或更新订阅") {
+                        runNetwork {
+                            try await store.subscribe(subscriptionURL)
+                            status = "订阅已验证并保存。"
+                        }
+                    }
+                    .disabled(subscriptionURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("subscription-add")
+                } header: { Text("HTTPS 订阅") } footer: {
+                    Text("格式：{\"version\":1,\"templates\":[单模板,…]}。每次最多 1 MiB、1–256 项；任一项无效整批拒绝，失败保留旧缓存。重定向也必须是 HTTPS。")
+                }
+                ForEach(store.sources) { source in
+                    Section(source.title) {
+                        if let url = source.url {
+                            Text(url.absoluteString).font(.caption).textSelection(.enabled)
+                            Button("刷新订阅", systemImage: "arrow.clockwise") {
+                                runNetwork {
+                                    try await store.refresh(id: source.id)
+                                    status = "订阅已刷新。"
+                                }
+                            }.accessibilityIdentifier("subscription-refresh-\(source.id)")
+                        }
+                        Text("\(source.templates.count) 个模板").foregroundStyle(.secondary)
+                        Button(source.url == nil ? "移除本地导入的模板" : "移除此订阅", role: .destructive) {
+                            perform { try store.removeSource(id: source.id); status = "来源已移除；其他来源不受影响。" }
+                        }.accessibilityIdentifier("source-remove-\(source.id)")
+                    }
+                }
+            }
+            .disabled(busy)
+            .interactiveDismissDisabled(busy)
+            .navigationTitle("模板导入与订阅")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(busy).accessibilityIdentifier("import-done") } }
+            .fileImporter(isPresented: $showFile, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    importFile(url)
+                case .failure(let failure):
+                    if (failure as NSError).code != NSUserCancelledError { error = failure.localizedDescription }
+                }
+            }
+            .confirmationDialog("替换同 id 的本地模板？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), titleVisibility: .visible) {
+                if let template = replacement {
+                    Button("替换「\(template.name)」", role: .destructive) {
+                        perform { try store.importTemplate(template, replacing: true); status = "模板已替换。" }
+                        replacement = nil
+                    }
+                }
+                Button("取消", role: .cancel) { replacement = nil }
+            } message: { Text("只替换本地来源的同 id 模板，不修改订阅、内置模板或正在编辑的拼图。") }
+            .alert("操作失败，原有模板未改变", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("好", role: .cancel) { error = nil }
+            } message: { Text(error ?? "") }
+        }
+    }
+
+    private func prepare(_ template: CollageTemplate) throws {
+        if store.importedTemplate(id: template.id) != nil { replacement = template }
+        else { try store.importTemplate(template); status = "已导入「\(template.name)」。切换到 \(template.cells.count) 张查看。" }
+    }
+
+    private func perform(_ action: () throws -> Void) {
+        status = nil
+        do { try action() }
+        catch { self.error = error.localizedDescription }
+    }
+
+    private func importFile(_ url: URL) {
+        busy = true
+        status = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let template = try await Task.detached(priority: .userInitiated) {
+                    try TemplateLibrary.decodeTemplate(TemplateLibrary.readFile(url))
+                }.value
+                try prepare(template)
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func importText() {
+        busy = true
+        status = nil
+        let input = text
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let template = try await Task.detached(priority: .userInitiated) {
+                    guard input.utf8.count <= TemplateLibrary.maximumBytes else { throw MixError("JSON 不能超过 1 MiB。") }
+                    return try TemplateLibrary.decodeTemplate(Data(input.utf8))
+                }.value
+                try prepare(template)
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func runNetwork(_ action: @escaping @MainActor () async throws -> Void) {
+        busy = true
+        status = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do { try await action() }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+}
