@@ -25,11 +25,12 @@ private final class ExportModel: ObservableObject {
     @Published var prompt: Prompt?
     @Published var selectedQuality = 1
     private var generation: Task<Void, Never>?
+    private var ownedDirectory: URL?
     private(set) var deletionAssets: [PHAsset] = []
 
     deinit {
         generation?.cancel()
-        if let directory = result?.directory { try? FileManager.default.removeItem(at: directory) }
+        if let ownedDirectory { try? FileManager.default.removeItem(at: ownedDirectory) }
     }
 
     func cancelRender() {
@@ -41,6 +42,7 @@ private final class ExportModel: ObservableObject {
     func generate(draft: CollageDraft, metadata: MetadataChoice) {
         cancelRender()
         if let old = result { try? FileManager.default.removeItem(at: old.directory) }
+        ownedDirectory = nil
         result = nil
         saved = false
         deleted = false
@@ -53,6 +55,7 @@ private final class ExportModel: ObservableObject {
                     try? FileManager.default.removeItem(at: output.directory)
                     return
                 }
+                self.ownedDirectory = output.directory
                 self.result = output
                 self.selectedQuality = 1
                 self.generating = false

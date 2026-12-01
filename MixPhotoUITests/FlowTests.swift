@@ -70,11 +70,11 @@ final class FlowTests: XCTestCase {
         expectation(for: ready, evaluatedWith: save)
         waitForExpectations(timeout: 30)
         app.segmentedControls["export-quality"].buttons["高清"].tap()
-        let preview = app.scrollViews["export-preview"]
+        let preview = app.descendants(matching: .any)["export-preview"].firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 5), app.debugDescription)
-        let before = preview.value as? String
+        let before = try XCTUnwrap(preview.value as? String)
         preview.pinch(withScale: 2, velocity: 1)
-        if let before { XCTAssertNotEqual(preview.value as? String, before) }
+        XCTAssertNotEqual(preview.value as? String, before)
         screenshot(app, "Preview")
         save.tap()
         // Interruption monitors run on the next interaction if a system prompt appeared.
