@@ -9,10 +9,8 @@ final class FlowTests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         addUIInterruptionMonitor(withDescription: "Photo add permission") { alert in
-            for label in ["Allow Adding Photos Only", "Allow Access to Add Photos", "允许添加照片", "仅允许添加照片", "好", "OK"] {
-                if alert.buttons[label].exists { alert.buttons[label].tap(); return true }
-            }
-            let allow = alert.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Allow' OR label CONTAINS '允许'")).firstMatch
+            // Never substring-match Allow: that also matches the denial button.
+            let allow = alert.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Allow' OR label == 'Add Photos Only' OR label BEGINSWITH '允许' OR label BEGINSWITH '仅允许'")).firstMatch
             if allow.exists { allow.tap(); return true }
             return false
         }
