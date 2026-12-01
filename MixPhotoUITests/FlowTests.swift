@@ -47,7 +47,8 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(template.waitForExistence(timeout: 10), app.debugDescription)
         template.tap()
         let photos = app.images.matching(identifier: "PXGGridLayout-Info")
-        XCTAssertTrue(photos.element(boundBy: savedCount + 1).waitForExistence(timeout: 15), app.debugDescription)
+        // A freshly booted hosted simulator cold-starts the separate Photos picker service.
+        XCTAssertTrue(photos.element(boundBy: savedCount + 1).waitForExistence(timeout: 60), app.debugDescription)
         // The real picker sorts newest first: skip collages saved earlier in this flow.
         photos.element(boundBy: savedCount).tap()
         photos.element(boundBy: savedCount + 1).tap()
