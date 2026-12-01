@@ -33,7 +33,11 @@ final class FlowTests: XCTestCase {
         settings.tap()
         let toggle = app.switches["settings-ask-delete"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+        // SwiftUI exposes the entire labeled row as the switch; tap the actual trailing control.
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+        screenshot(app, "Settings")
         app.buttons["settings-done"].tap()
         try chooseTwo(app)
         try previewAndSave(app, expectPrompt: false)
