@@ -1,6 +1,7 @@
 import XCTest
 
 final class FlowTests: XCTestCase {
+    private var fixtureStart: Int?
     @MainActor
     func testPickerEditPreviewAndSave() throws {
         continueAfterFailure = false
@@ -47,8 +48,11 @@ final class FlowTests: XCTestCase {
         template.tap()
         let cells = app.collectionViews.cells
         XCTAssertTrue(cells.element(boundBy: 1).waitForExistence(timeout: 15), app.debugDescription)
-        cells.element(boundBy: 0).tap()
-        cells.element(boundBy: 1).tap()
+        // The two imported fixtures are newer than the simulator's bundled photos.
+        let first = fixtureStart ?? cells.count - 2
+        fixtureStart = first
+        cells.element(boundBy: first).tap()
+        cells.element(boundBy: first + 1).tap()
         let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '添加' OR label BEGINSWITH 'Add' OR label == '完成' OR label == 'Done'")).firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 5), app.debugDescription)
         add.tap()

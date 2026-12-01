@@ -21,6 +21,7 @@ jobs:
           set -euo pipefail
           xcodebuild -version
           python3 scripts/make_assets.py
+          xcodebuild build-for-testing -project MixPhoto.xcodeproj -scheme MixPhoto -destination 'generic/platform=iOS Simulator' -derivedDataPath build/simulator CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/compile.log
           DEVICE=$(xcrun simctl create MixPhoto-CI com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-18-5)
           echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
           xcrun simctl boot "$DEVICE"
@@ -30,7 +31,7 @@ jobs:
       - name: Tests
         run: |
           set -euo pipefail
-          xcodebuild test -project MixPhoto.xcodeproj -scheme MixPhoto -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath build/simulator -resultBundlePath build/Tests.xcresult CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/tests.log
+          xcodebuild test-without-building -project MixPhoto.xcodeproj -scheme MixPhoto -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath build/simulator -resultBundlePath build/Tests.xcresult CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/tests.log
           python3 scripts/check_saved_photos.py after "$DEVICE"
       - name: Screenshots
         if: always()

@@ -10,7 +10,9 @@ with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
     rows = connection.execute("SELECT ZUUID, ZWIDTH, ZHEIGHT FROM ZASSET WHERE ZTRASHEDSTATE = 0 ORDER BY ZUUID").fetchall()
 snapshot = Path("build/photos-before.json")
 if mode == "before":
-    assert len(rows) == 2, f"Expected exactly two fixtures, got {rows}"
+    # New iOS simulators also contain Apple's bundled sample photos.
+    assert any(row[1:] == (800, 600) for row in rows), "First fixture missing"
+    assert any(row[1:] == (600, 800) for row in rows), "Second fixture missing"
     snapshot.write_text(json.dumps(rows))
 else:
     before = json.loads(snapshot.read_text())
@@ -19,4 +21,4 @@ else:
     created = [row for row in rows if row[0] not in originals]
     assert len(created) == 2, f"Expected two saved collages, got {created}"
     assert all(max(row[1:]) >= 1024 and max(row[1:]) <= 4096 for row in created), created
-    print("Verified: 2 original assets retained, 2 real collages added:", created)
+    print(f"Verified: all {len(before)} original assets retained, 2 real collages added:", created)
