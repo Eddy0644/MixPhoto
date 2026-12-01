@@ -1,7 +1,7 @@
 import XCTest
 
 final class FlowTests: XCTestCase {
-    private var fixtureStart: Int?
+    private var savedCount = 0
     @MainActor
     func testPickerEditPreviewAndSave() throws {
         continueAfterFailure = false
@@ -46,13 +46,11 @@ final class FlowTests: XCTestCase {
         let template = app.buttons["template-0"]
         XCTAssertTrue(template.waitForExistence(timeout: 10), app.debugDescription)
         template.tap()
-        let cells = app.collectionViews.cells
-        XCTAssertTrue(cells.element(boundBy: 1).waitForExistence(timeout: 15), app.debugDescription)
-        // The two imported fixtures are newer than the simulator's bundled photos.
-        let first = fixtureStart ?? cells.count - 2
-        fixtureStart = first
-        cells.element(boundBy: first).tap()
-        cells.element(boundBy: first + 1).tap()
+        let photos = app.images.matching(identifier: "PXGGridLayout-Info")
+        XCTAssertTrue(photos.element(boundBy: savedCount + 1).waitForExistence(timeout: 15), app.debugDescription)
+        // The real picker sorts newest first: skip collages saved earlier in this flow.
+        photos.element(boundBy: savedCount).tap()
+        photos.element(boundBy: savedCount + 1).tap()
         let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '添加' OR label BEGINSWITH 'Add' OR label == '完成' OR label == 'Done'")).firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 5), app.debugDescription)
         add.tap()
@@ -88,6 +86,7 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["export-saved"].waitForExistence(timeout: 15), app.debugDescription)
         if !expectPrompt { XCTAssertFalse(app.alerts["是否删除本次原图？"].exists) }
         screenshot(app, "Saved")
+        savedCount += 1
     }
 
     @MainActor
