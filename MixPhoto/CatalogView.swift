@@ -13,7 +13,7 @@ struct CatalogView: View {
     @State private var error: String?
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("选择照片数量和布局，再按顺序选择照片。")
@@ -55,12 +55,16 @@ struct CatalogView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("MixPhoto")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("导入", systemImage: "square.and.arrow.down") { showImports = true }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { showImports = true } label: {
+                        Label("导入", systemImage: "square.and.arrow.down")
+                    }
                         .accessibilityIdentifier("catalog-import")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("设置", systemImage: "gearshape") { showSettings = true }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { showSettings = true } label: {
+                        Label("设置", systemImage: "gearshape")
+                    }
                         .accessibilityIdentifier("settings-open")
                 }
             }
@@ -74,14 +78,18 @@ struct CatalogView: View {
             }
             .sheet(isPresented: $showImports) { TemplateImportView(store: store) }
             .sheet(isPresented: $showSettings) { MixPhotoSettingsView() }
-            .navigationDestination(isPresented: $showEditor) {
-                if let draft { EditorView(draft: draft) }
+            .background {
+                NavigationLink(isActive: $showEditor) {
+                    if let draft { EditorView(draft: draft) }
+                } label: { EmptyView() }
+                    .hidden()
             }
-            .onChange(of: showEditor) { _, visible in if !visible { draft = nil } }
+            .onChange(of: showEditor) { visible in if !visible { draft = nil } }
             .alert("无法选择照片", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("好", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
         }
+        .navigationViewStyle(.stack)
     }
 }
 
@@ -97,7 +105,7 @@ private struct TemplateThumbnail: View {
                 Color.white
                 ForEach(Array(template.cells.enumerated()), id: \.offset) { index, cell in
                     Rectangle()
-                        .fill(colors[index % colors.count].gradient)
+                        .fill(LinearGradient(colors: [colors[index % colors.count], colors[index % colors.count].opacity(0.75)], startPoint: .top, endPoint: .bottom))
                         .overlay(Rectangle().strokeBorder(.white, lineWidth: 1.5))
                         .frame(width: width * CGFloat(cell[2]), height: height * CGFloat(cell[3]))
                         .offset(x: width * CGFloat(cell[0]), y: height * CGFloat(cell[1]))
@@ -116,7 +124,7 @@ private struct MixPhotoSettingsView: View {
     @AppStorage(Preferences.askMetadata) private var askMetadata = true
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             Form {
                 Section {
                     Toggle("保存后询问删除原图", isOn: $askDelete)
@@ -137,6 +145,7 @@ private struct MixPhotoSettingsView: View {
             .navigationTitle("设置")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.accessibilityIdentifier("settings-done") } }
         }
+        .navigationViewStyle(.stack)
     }
 }
 
@@ -152,7 +161,7 @@ private struct TemplateImportView: View {
     @State private var replacement: CollageTemplate?
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             Form {
                 if busy {
                     Section { ProgressView("正在读取与验证…").accessibilityIdentifier("import-loading") }
@@ -163,21 +172,25 @@ private struct TemplateImportView: View {
                     TextEditor(text: $text)
                         .frame(minHeight: 140)
                         .font(.system(.footnote, design: .monospaced))
-                        .autocorrectionDisabled()
+                        .disableAutocorrection(true)
                         .textInputAutocapitalization(.never)
                         .accessibilityLabel("单模板 JSON")
                         .accessibilityIdentifier("import-json")
                     Button("导入粘贴的模板") { importText() }
                         .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("import-text")
-                    Button("从 JSON 文件导入", systemImage: "doc") { showFile = true }
+                    Button { showFile = true } label: {
+                        Label("从 JSON 文件导入", systemImage: "doc")
+                    }
                         .accessibilityIdentifier("import-file")
                 } header: { Text("单模板 · 最大 1 MiB") } footer: { Text("同一来源的相同 id 会先询问是否替换；取消不会修改模板。") }
                 Section("完整示例") {
                     Text(TemplateLibrary.example).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                    Button("复制示例", systemImage: "doc.on.doc") {
+                    Button {
                         UIPasteboard.general.string = TemplateLibrary.example
                         status = "示例已复制。"
+                    } label: {
+                        Label("复制示例", systemImage: "doc.on.doc")
                     }.accessibilityIdentifier("import-copy-example")
                     Text("cells 使用左上原点的 [x,y,width,height]，范围 0–1；允许留白，不允许内部重叠，2–6 格。aspect 为宽和高。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -185,7 +198,7 @@ private struct TemplateImportView: View {
                 Section {
                     TextField("https://example.com/templates.json", text: $subscriptionURL)
                         .keyboardType(.URL).textContentType(.URL)
-                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .disableAutocorrection(true).textInputAutocapitalization(.never)
                         .accessibilityIdentifier("subscription-url")
                     Button("添加或更新订阅") {
                         runNetwork {
@@ -202,11 +215,13 @@ private struct TemplateImportView: View {
                     Section(source.title) {
                         if let url = source.url {
                             Text(url.absoluteString).font(.caption).textSelection(.enabled)
-                            Button("刷新订阅", systemImage: "arrow.clockwise") {
+                            Button {
                                 runNetwork {
                                     try await store.refresh(id: source.id)
                                     status = "订阅已刷新。"
                                 }
+                            } label: {
+                                Label("刷新订阅", systemImage: "arrow.clockwise")
                             }.accessibilityIdentifier("subscription-refresh-\(source.id)")
                         }
                         Text("\(source.templates.count) 个模板").foregroundStyle(.secondary)
@@ -242,6 +257,7 @@ private struct TemplateImportView: View {
                 Button("好", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
         }
+        .navigationViewStyle(.stack)
     }
 
     private func prepare(_ template: CollageTemplate) throws {

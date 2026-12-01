@@ -175,7 +175,12 @@ struct ExportView: View {
                 ProgressView("正在生成三档 JPEG…")
                 Spacer()
             } else {
-                ContentUnavailableView("尚无预览", systemImage: "photo", description: Text("请生成 JPEG 后保存。"))
+                VStack(spacing: 12) {
+                    Image(systemName: "photo").font(.largeTitle).foregroundStyle(.secondary)
+                    Text("尚无预览").font(.headline)
+                    Text("请生成 JPEG 后保存。").foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 240)
             }
             if let error = model.error {
                 Text(error).foregroundStyle(.red).font(.callout)
@@ -265,7 +270,7 @@ private struct MetadataSelectionView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             Form {
                 Section {
                     Text("默认不写入照片信息。若需要，请明确选择一张来源，并分别勾选可用字段。不会组合多张照片的位置，也不会复制设备标识。")
@@ -303,11 +308,12 @@ private struct MetadataSelectionView: View {
             }
             .navigationTitle("是否写入照片信息？")
             .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: source) { _, _ in
+            .onChange(of: source) { _ in
                 includeDate = false
                 includeGPS = false
             }
         }
+        .navigationViewStyle(.stack)
     }
 
     private var hasGPS: Bool {

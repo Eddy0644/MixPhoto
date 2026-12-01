@@ -21,6 +21,12 @@ final class FlowTests: XCTestCase {
         app.buttons["cell-0"].tap()
         app.buttons["cell-1"].tap()
         let zoom = app.sliders["zoom-slider"]
+        app.buttons["cell-1"].pinch(withScale: 1.4, velocity: 1)
+        let zoomText = try XCTUnwrap(zoom.value as? String)
+        XCTAssertGreaterThan(try XCTUnwrap(Double(zoomText.replacingOccurrences(of: "×", with: ""))), 1.05)
+        app.buttons["cell-1"].rotate(.pi / 8, withVelocity: 1)
+        let angleText = try XCTUnwrap(app.sliders["rotation-slider"].value as? String)
+        XCTAssertGreaterThan(abs(try XCTUnwrap(Double(angleText.replacingOccurrences(of: "°", with: "")))), 2)
         if !zoom.isHittable { app.swipeUp() }
         zoom.adjust(toNormalizedSliderPosition: 0.12)
         screenshot(app, "Editor")

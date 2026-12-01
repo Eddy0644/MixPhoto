@@ -47,7 +47,7 @@ struct EditorView: View {
         .navigationTitle("编辑拼图")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
                 NavigationLink {
                     ExportView(draft: clampedDraft)
                 } label: {
@@ -56,7 +56,7 @@ struct EditorView: View {
                 .accessibilityIdentifier("export-preview")
             }
         }
-        .onChange(of: aspectRatio) { _, newValue in
+        .onChange(of: aspectRatio) { newValue in
             gestureSession = nil
             draft.ratio = newValue.value(templateRatio: draft.template.ratio)
             clampAllPlacements()
@@ -268,8 +268,8 @@ struct EditorView: View {
 
     private func editGesture(index: Int, cellSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 3)
-            .simultaneously(with: MagnifyGesture())
-            .simultaneously(with: RotateGesture())
+            .simultaneously(with: MagnificationGesture())
+            .simultaneously(with: RotationGesture())
             .onChanged { value in
                 guard !swapping else { return }
                 if gestureSession?.index != index {
@@ -279,8 +279,8 @@ struct EditorView: View {
                 }
                 guard var session = gestureSession else { return }
                 if let drag = value.first?.first { session.translation = drag.translation }
-                if let magnification = value.first?.second { session.magnification = Double(magnification.magnification) }
-                if let rotation = value.second { session.rotation = rotation.rotation.radians }
+                if let magnification = value.first?.second { session.magnification = Double(magnification) }
+                if let rotation = value.second { session.rotation = rotation.radians }
                 gestureSession = session
 
                 var transform = session.initial

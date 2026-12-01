@@ -1,6 +1,10 @@
 # MixPhoto
 
-iOS 18+ 的本地拼图工具，支持 iPhone 和 iPad。包名 `moe.eddy.mixphoto`。
+iOS 15+ 的本地拼图工具，支持 iPhone 和 iPad。包名 `moe.eddy.mixphoto`。
+
+## 1.1 兼容性更新
+
+最低部署版本从 iOS 18.0 改为 15.0；导航、缩放/旋转手势、变化监听、空状态和导入按钮改用 iOS 15 可用 API，保留现有功能。打包时同时校验 Info.plist 和 Mach-O 的最低系统版本，不能仅修改 plist 来获得兼容性。1.0 不支持 iOS 15，即使 TrollStore 允许安装也不能补齐系统 API。1.1 的 iOS 15 兼容性由部署目标与编译器可用性检查约束，自动 UI 回归仍运行在 CI 提供的 iOS 18.5；不代表已在 iOS 15 真机或 TrollStore 上实测。
 
 ## 使用
 
@@ -53,7 +57,7 @@ HTTPS 订阅文件包含多个完整模板：
 
 工程直接使用 Xcode 16.4，无第三方库或工程生成器。共享 scheme：`MixPhoto`。
 
-公开 GitHub Actions 使用标准 `macos-15` runner。工作流先在 iOS 18.5 模拟器运行单测及真实系统 picker 的 UI 流程，核对照片库新增成品和保留原图，再构建 Release arm64 真机程序、禁用签名并打包 `MixPhoto.ipa`。`MixPhoto-unsigned` 工件包含 IPA 与 SHA-256；`Verification` 包含测试结果及截图。
+公开 GitHub Actions 使用标准 `macos-15` runner。工作流先以 iOS 15.0 部署目标编译，在 iOS 18.5 模拟器运行单测及真实系统 picker 的 UI 流程，核对照片库新增成品和保留原图，再构建 Release arm64 真机程序、禁用签名并打包 `MixPhoto-1.1-iOS15.ipa`。`MixPhoto-1.1-iOS15-unsigned` 工件包含 IPA 与 SHA-256；`Verification` 包含测试结果及截图。
 
 ```sh
 # macOS / Xcode 16.4
@@ -63,10 +67,10 @@ xcodebuild test -project MixPhoto.xcodeproj -scheme MixPhoto \
   -only-testing:MixPhotoTests CODE_SIGNING_ALLOWED=NO
 
 # 下载后验证；Linux 也可执行
-sha256sum -c MixPhoto.ipa.sha256
-python3 scripts/verify_ipa.py MixPhoto.ipa
+sha256sum -c MixPhoto-1.1-iOS15.ipa.sha256
+python3 scripts/verify_ipa.py MixPhoto-1.1-iOS15.ipa
 ```
 
 UI 测试需要新建模拟器并导入脚本生成的两张测试图片，完整准备命令见 `.github/workflows/build.yml`。测试照片都是生成的图案，不包含个人图片。
 
-**未签名 IPA 不能直接在普通 iOS 设备上安装运行。** 请使用自己的 Apple 签名身份和兼容 iOS 18 的侧载工具重签后安装。项目不包含证书、私钥、描述文件或绕过系统安全机制的代码。模拟器通过不等于已经验证真机重签安装；设备上的权限、iCloud 下载和系统删除确认仍需实机验证。
+**未签名 IPA 不能直接在普通 iOS 设备上安装运行。** 请使用自己的 Apple 签名身份和兼容设备系统的侧载工具重签后安装，或使用设备已支持的 TrollStore。项目不包含证书、私钥、描述文件或绕过系统安全机制的代码。模拟器通过不等于已经验证真机安装；设备上的权限、iCloud 下载和系统删除确认仍需实机验证。
