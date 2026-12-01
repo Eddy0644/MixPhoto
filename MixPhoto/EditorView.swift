@@ -83,7 +83,6 @@ struct EditorView: View {
             .frame(width: size.width, height: size.height)
             .clipped()
             .overlay(Rectangle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
-            .accessibilityIdentifier("editor-canvas")
             Text(swapping ? swapInstruction : "轻点选择 · 拖动平移 · 双指缩放和旋转")
                 .font(.caption)
                 .foregroundStyle(.secondary)
