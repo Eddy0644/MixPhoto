@@ -9,17 +9,33 @@ struct PlacementGeometry {
 enum CollageGeometry {
     static let zoomRange = 0.1...8.0
     static let maskSizeRange: ClosedRange<CGFloat> = 0.04...2
+    private static let gapEdgeTolerance: CGFloat = 0.000001
 
     /// Keep a real patch of the photo inside the *visible shape*, not merely its bounding box.
     /// The same normalized transform is used unchanged by the preview and JPEG renderer.
+    /// `visibleRect` is the entire canvas translated into the mask frame's coordinate system,
+    /// not the intersection with the unrotated frame. `maskAngle` rotates about that frame's center.
     static func boundedTransform(_ transform: PhotoTransform, source: CGSize, cell: CGSize,
-                                 shape: MaskShape = .rectangle, visibleRect: CGRect? = nil) -> PhotoTransform {
+                                 shape: MaskShape = .rectangle, visibleRect: CGRect? = nil,
+                                 maskAngle: Double = 0) -> PhotoTransform {
         var result = transform
         result.zoom = min(zoomRange.upperBound, max(zoomRange.lowerBound, result.zoom.isFinite ? result.zoom : 1))
         result.angle = result.angle.isFinite ? atan2(sin(result.angle), cos(result.angle)) : 0
         guard cell.width > 0, cell.height > 0 else { result.offset = .zero; return result }
-        let mask = clipped(polygon(shape: shape, rect: CGRect(origin: .zero, size: cell)),
-                           to: visibleRect ?? CGRect(origin: .zero, size: cell))
+        let frame = CGRect(origin: .zero, size: cell)
+        let outline = polygon(shape: shape, rect: frame)
+        let mask: [CGPoint]
+        if let visibleRect, !visibleRect.contains(frame) || maskAngle != 0 {
+            let rotation = rotation(around: CGPoint(x: frame.midX, y: frame.midY), by: maskAngle)
+            if rotation.isIdentity {
+                mask = clipped(outline, to: visibleRect)
+            } else {
+                let inverse = rotation.inverted()
+                mask = clipped(outline.map { $0.applying(rotation) }, to: visibleRect).map { $0.applying(inverse) }
+            }
+        } else {
+            mask = outline
+        }
         guard let anchor = interiorPoint(mask) else { result.offset = .zero; return result }
         let image = placement(source: source, cell: cell, transform: result).imageSize
         guard image.width > 0, image.height > 0 else { result.offset = .zero; return result }
@@ -58,39 +74,63 @@ enum CollageGeometry {
     }
 
     static func boundedMaskRect(_ rect: CGRect, shape: MaskShape, canvas: CGSize = CGSize(width: 1, height: 1),
-                                gap: CGFloat = 0) -> CGRect {
+                                gap: CGFloat = 0, angle: Double = 0) -> CGRect {
         var result = rect
         // CGRect.width/height standardize negative dimensions. Resizing past the fixed origin
         // must stop at the minimum size, not flip the rectangle or grow it on the opposite side.
         result.size.width = min(maskSizeRange.upperBound, max(maskSizeRange.lowerBound, rect.size.width.isFinite ? rect.size.width : 0.5))
         result.size.height = min(maskSizeRange.upperBound, max(maskSizeRange.lowerBound, rect.size.height.isFinite ? rect.size.height : 0.5))
-        let local = polygon(shape: shape, rect: CGRect(origin: .zero, size: result.size))
+        let canvasRect = CGRect(origin: .zero, size: canvas)
+        let local = polygon(shape: shape, rect: CGRect(x: 0, y: 0, width: result.width * canvas.width,
+                                                      height: result.height * canvas.height), angle: angle)
         guard let inside = interiorPoint(local) else { return CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5) }
-        var anchor = CGPoint(x: 0.5 - inside.x, y: 0.5 - inside.y)
+        var anchor = CGPoint(x: 0.5 - inside.x / canvas.width, y: 0.5 - inside.y / canvas.height)
         let desired = CGPoint(x: rect.origin.x.isFinite ? rect.origin.x : anchor.x,
                               y: rect.origin.y.isFinite ? rect.origin.y : anchor.y)
-        func overlap(_ origin: CGPoint) -> CGFloat {
+        func outline(at origin: CGPoint) -> [CGPoint] {
             let rendered = frame(rect: CGRect(origin: origin, size: result.size), canvas: canvas, gap: gap)
-            let normalized = CGRect(x: rendered.minX / canvas.width, y: rendered.minY / canvas.height,
-                                    width: rendered.width / canvas.width, height: rendered.height / canvas.height)
-            return area(clipped(polygon(shape: shape, rect: normalized), to: CGRect(x: 0, y: 0, width: 1, height: 1)))
+            return polygon(shape: shape, rect: rendered, angle: angle)
         }
+        func overlap(_ origin: CGPoint) -> CGFloat { area(clipped(outline(at: origin), to: canvasRect)) }
         var anchorArea = overlap(anchor)
-        if anchorArea <= 0 {
-            // Edge gaps depend on whether the mask crosses an outer canvas edge. A tiny polygon
-            // in a large mask may jump across that gap; edge-aligned candidates cover all local
-            // coordinates because mask dimensions never exceed twice the canvas dimensions.
-            for x in [anchor.x, 0, 1 - result.width] {
-                for y in [anchor.y, 0, 1 - result.height] {
-                    let candidate = CGPoint(x: x, y: y)
+        if anchorArea <= 0 && gap > 0 {
+            // Within each edge-gap regime the rendered polygon only translates. Recenter it
+            // there, rather than using the inset from a different side of an edge transition.
+            let vertical = gapRegions(length: result.height)
+            for x in gapRegions(length: result.width) {
+                for y in vertical {
+                    let sample = CGPoint(x: x.sample, y: y.sample)
+                    guard let inside = interiorPoint(outline(at: sample)) else { continue }
+                    let candidate = CGPoint(
+                        x: min(x.range.upperBound, max(x.range.lowerBound, sample.x + 0.5 - inside.x / canvas.width)),
+                        y: min(y.range.upperBound, max(y.range.lowerBound, sample.y + 0.5 - inside.y / canvas.height)))
                     let candidateArea = overlap(candidate)
                     if candidateArea > anchorArea { anchor = candidate; anchorArea = candidateArea }
                 }
             }
         }
-        let required = min(min(area(local), 1) * 0.12, anchorArea * 0.9)
-        result.origin = recoverablePoint(desired, anchor: anchor) { overlap($0) >= required }
+        let required = min(min(area(local), canvas.width * canvas.height) * 0.12, anchorArea * 0.9)
+        result.origin = recoverablePoint(desired, anchor: anchor) {
+            let visible = overlap($0)
+            return visible > 0 && visible >= required
+        }
         return result
+    }
+
+    private static func gapRegions(length: CGFloat) -> [(sample: CGFloat, range: ClosedRange<CGFloat>)] {
+        let otherEdge = 1 - gapEdgeTolerance - length
+        let lower = min(gapEdgeTolerance, otherEdge), upper = max(gapEdgeTolerance, otherEdge)
+        return [(lower - 1, (-CGFloat.infinity)...lower.nextDown),
+                ((lower + upper) / 2, lower...upper),
+                (upper + 1, upper.nextUp...CGFloat.infinity)]
+    }
+
+    static func rotation(around center: CGPoint, by angle: Double) -> CGAffineTransform {
+        guard angle.isFinite, angle != 0 else { return .identity }
+        let cosine = CGFloat(cos(angle)), sine = CGFloat(sin(angle))
+        return CGAffineTransform(a: cosine, b: sine, c: -sine, d: cosine,
+                                 tx: center.x - center.x * cosine + center.y * sine,
+                                 ty: center.y - center.x * sine - center.y * cosine)
     }
 
     private static func recoverablePoint(_ desired: CGPoint, anchor: CGPoint, accepts: (CGPoint) -> Bool) -> CGPoint {
@@ -106,6 +146,12 @@ enum CollageGeometry {
         }
         return CGPoint(x: anchor.x + (desired.x - anchor.x) * lower,
                        y: anchor.y + (desired.y - anchor.y) * lower)
+    }
+
+    private static func polygon(shape: MaskShape, rect: CGRect, angle: Double) -> [CGPoint] {
+        let transform = rotation(around: CGPoint(x: rect.midX, y: rect.midY), by: angle)
+        let points = polygon(shape: shape, rect: rect)
+        return transform.isIdentity ? points : points.map { $0.applying(transform) }
     }
 
     private static func polygon(shape: MaskShape, rect: CGRect) -> [CGPoint] {
@@ -233,10 +279,10 @@ enum CollageGeometry {
         let r = CGRect(x: rect.minX * canvas.width, y: rect.minY * canvas.height,
                        width: rect.width * canvas.width, height: rect.height * canvas.height)
         let half = max(0, min(gap / 2, min(r.width, r.height) * 0.45))
-        let left = rect.minX > 0.000001 ? half : 0
-        let top = rect.minY > 0.000001 ? half : 0
-        let right = rect.maxX < 0.999999 ? half : 0
-        let bottom = rect.maxY < 0.999999 ? half : 0
+        let left = rect.minX > gapEdgeTolerance ? half : 0
+        let top = rect.minY > gapEdgeTolerance ? half : 0
+        let right = rect.maxX < 1 - gapEdgeTolerance ? half : 0
+        let bottom = rect.maxY < 1 - gapEdgeTolerance ? half : 0
         return CGRect(x: r.minX + left, y: r.minY + top,
                       width: max(0.000001, r.width - left - right), height: max(0.000001, r.height - top - bottom))
     }

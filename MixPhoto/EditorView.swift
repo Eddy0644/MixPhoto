@@ -2,29 +2,34 @@ import SwiftUI
 import PhotosUI
 
 struct EditorView: View {
-    @State private var draft: CollageDraft
-    @StateObject private var sourceLifetime: EditorSourceLifetime
+    @StateObject private var document: EditorDocument
+    private var draft: CollageDraft {
+        get { document.draft }
+        nonmutating set { document.draft = newValue }
+    }
     @StateObject private var selectionLoader = PhotoSelectionLoader()
     @State private var selectedID: UUID?
-    @State private var mode = EditorMode.photo
     @State private var backgroundEditing = false
     @State private var aspectRatio = EditorAspectRatio.original
     @State private var swapping = false
     @State private var swapFirstID: UUID?
     @State private var resizingID: UUID?
-    @State private var sourceTarget: EditorPhotoTarget?
     @State private var pickerTarget: EditorPhotoTarget?
-    @State private var requestedPicker: EditorPhotoTarget?
     @State private var pendingSelection: (EditorPhotoTarget, [PHPickerResult])?
     @State private var error: String?
     @State private var inspector: EditorInspector?
+    @State private var activeTool = EditorInspector.mask
     @State private var precise = false
+    @State private var showingAdd = false
+    @State private var pendingAdd: EditorAddAction?
     @State private var viewZoom: CGFloat = 1
     @State private var viewOffset = CGSize.zero
     @State private var navigatingCanvas = false
     @GestureState private var viewDrag = CGSize.zero
     @State private var textComposer: CollageTextLayer?
     @AppStorage(Preferences.askMetadata) private var askMetadata = true
+    @AppStorage(Preferences.autoSaveDraft) private var autoSave = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var metadata = MetadataChoice()
     @State private var showingMetadata = false
     @State private var previewPending = false
@@ -32,9 +37,8 @@ struct EditorView: View {
     private let originalCanvasSize: CGSize
 
     init(draft: CollageDraft) {
-        _draft = State(initialValue: draft)
+        _document = StateObject(wrappedValue: EditorDocument(draft: draft))
         _selectedID = State(initialValue: draft.cells.first?.id)
-        _sourceLifetime = StateObject(wrappedValue: EditorSourceLifetime(photos: draft.metadataPhotos + draft.usedPhotos))
         originalCanvasSize = draft.canvasSize
     }
 
@@ -46,6 +50,10 @@ struct EditorView: View {
             .navigationTitle("编辑拼图")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { document.save() } label: { Image(systemName: "square.and.arrow.down") }
+                        .accessibilityLabel("保存草稿").accessibilityIdentifier("draft-save")
+                }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     if viewZoom != 1 {
                         Button(navigatingCanvas ? "返回编辑" : "移动视野") { navigatingCanvas.toggle() }
@@ -81,15 +89,28 @@ struct EditorView: View {
                     showingMetadata = false
                 }
             }
+            .sheet(isPresented: $showingAdd, onDismiss: performPendingAdd) {
+                NavigationView {
+                    VStack(spacing: 24) {
+                        Button("添加文字") { pendingAdd = .text; showingAdd = false }
+                            .accessibilityIdentifier("add-text")
+                        Button("添加图片（无蒙版）") { pendingAdd = .image; showingAdd = false }
+                            .accessibilityIdentifier("add-image")
+                        Spacer()
+                    }.buttonStyle(.borderedProminent).padding().navigationTitle("添加图层")
+                    .toolbar { Button("取消") { showingAdd = false } }
+                }.navigationViewStyle(.stack)
+            }
             .sheet(item: $textComposer) { layer in
                 CollageTextComposer(layer: layer, canvasSize: draft.canvasSize, onSave: { edited in
                     if let index = draft.textLayers.firstIndex(where: { $0.id == edited.id }) {
                         draft.textLayers[index] = edited
-                    } else { draft.textLayers.append(edited) }
-                }, onDelete: { id in draft.textLayers.removeAll { $0.id == id } })
-            }
-            .sheet(item: $sourceTarget, onDismiss: presentRequestedPicker) { target in
-                sourceChooser(target: target)
+                    } else {
+                        draft.layerOrder = draft.orderedLayerIDs + [edited.id]
+                        draft.textLayers.append(edited)
+                    }
+                    selectedID = edited.id
+                }, onDelete: { id in removeLayer(id) })
             }
             .sheet(item: $pickerTarget, onDismiss: loadPendingSelection) { target in
                 PhotoPicker(count: 1) { results in
@@ -100,24 +121,25 @@ struct EditorView: View {
             .alert("无法选择照片", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("好", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
-            .onChange(of: mode) { newMode in
-                finishGesture()
-                if newMode == .mask { backgroundEditing = false }
-                swapping = false
-                swapFirstID = nil
-            }
+            .onAppear { document.setAutoSave(autoSave) }
+            .onChange(of: autoSave) { document.setAutoSave($0) }
+            .onChange(of: scenePhase) { phase in if phase != .active { document.flushAutoSave() } }
             .onChange(of: aspectRatio) { preset in
                 guard let ratio = preset.value(original: originalCanvasSize) else { return }
                 finishGesture()
                 let edge = max(draft.canvasSize.width, draft.canvasSize.height)
-                draft.canvasSize = ratio >= 1
+                let newSize = ratio >= 1
                     ? CGSize(width: edge, height: max(1, (edge / ratio).rounded()))
                     : CGSize(width: max(1, (edge * ratio).rounded()), height: edge)
+                CanvasEditing.resize(&document.draft, insets: UIEdgeInsets(top: (newSize.height - draft.canvasSize.height) / 2,
+                                                                          left: (newSize.width - draft.canvasSize.width) / 2,
+                                                                          bottom: (newSize.height - draft.canvasSize.height) / 2,
+                                                                          right: (newSize.width - draft.canvasSize.width) / 2))
             }
             .disabled(selectionLoader.isLoading)
             .accessibilityHidden(selectionLoader.isLoading)
             .overlay { loadingOverlay }
-            .onDisappear { selectionLoader.cancel() }
+            .onDisappear { selectionLoader.cancel(); document.flushAutoSave() }
     }
 
     private var editorContent: some View {
@@ -133,19 +155,25 @@ struct EditorView: View {
                             Spacer()
                             Button("收起") { closeInspector() }.accessibilityIdentifier("inspector-close")
                         }.padding(.horizontal).frame(height: 40)
-                        ScrollView { inspectorControls(inspector).padding(.horizontal).padding(.bottom) }
-                            .id(inspector)
+                        if inspector == .mask { layersInspector }
+                        else {
+                            ScrollView { inspectorControls(inspector).padding(.horizontal).padding(.bottom) }
+                                .id(inspector)
+                        }
                     }
                     .frame(height: min(320, proxy.size.height * 0.40))
                 }
                 Divider()
                 toolDock
+                if !document.status.isEmpty {
+                    Text(document.status).font(.caption).lineLimit(2).accessibilityIdentifier("draft-status")
+                }
             }
         }
     }
 
     private func workspace(available: CGSize) -> some View {
-        let width = max(1, min(available.width, available.height * draft.ratio)) * viewZoom
+        let width = max(1, min(max(1, available.width - 48), max(1, available.height - 112) * draft.ratio)) * viewZoom
         let size = CGSize(width: width, height: width / draft.ratio)
         func bounded(_ offset: CGSize) -> CGSize {
             let x = max(0, (size.width - available.width) / 2)
@@ -158,20 +186,20 @@ struct EditorView: View {
             Color(uiColor: .secondarySystemFill)
             ZStack(alignment: .topLeading) {
                 backgroundLayer(size: size)
-                ForEach(Array(draft.cells.enumerated()), id: \.element.id) { index, cell in
-                    let frame = CollageGeometry.frame(cell: cell, canvas: size,
-                                                      gap: draft.gap * size.width / draft.canvasSize.width)
-                    photoCell(cell, index: index, size: frame.size, canvas: size)
-                        .position(x: frame.midX, y: frame.midY)
-                        .allowsHitTesting(!backgroundEditing)
+                ForEach(draft.orderedLayerIDs, id: \.self) { id in
+                    layerView(id, canvas: size).allowsHitTesting(!backgroundEditing)
                 }
-                CollageTextOverlay(layers: $draft.textLayers, canvasSize: draft.canvasSize, onEdit: { textComposer = $0 })
-                    .frame(width: size.width, height: size.height)
             }
             .frame(width: size.width, height: size.height)
             .coordinateSpace(name: "editor-canvas-space")
             .clipped()
             .overlay(Rectangle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1).allowsHitTesting(false))
+            .overlay {
+                if !navigatingCanvas && !swapping {
+                    if activeTool == .canvas { canvasHandles(size: size) }
+                    else if !backgroundEditing { selectedOutline(canvas: size) }
+                }
+            }
             .offset(offset)
             .allowsHitTesting(!navigatingCanvas)
             if navigatingCanvas {
@@ -189,7 +217,7 @@ struct EditorView: View {
         .contentShape(Rectangle())
         .overlay(alignment: .bottomLeading) {
             if swapping || draft.cells.isEmpty && draft.textLayers.isEmpty || navigatingCanvas {
-                Text(navigatingCanvas ? "拖动查看画布，点「返回编辑」调整内容" : swapping ? instructions : "点「蒙版」添加区块，或直接加文字")
+                Text(navigatingCanvas ? "拖动查看画布，点「返回编辑」调整内容" : swapping ? instructions : "点「蒙版」添加区块，或点 + 添加图层")
                     .font(.caption).padding(8).background(.regularMaterial, in: Capsule()).padding(6)
                     .allowsHitTesting(false)
             }
@@ -214,14 +242,12 @@ struct EditorView: View {
         .overlay {
             if backgroundEditing {
                 EditorTouchSurface(shape: .rectangle, onBegin: {}, onUpdate: { update in
-                    guard mode == .photo, draft.background.photo != nil, !swapping else { return }
+                    guard draft.background.photo != nil, !swapping else { return }
                     applyPhotoGesture(target: .background, size: size, update: update)
                 }, onEnd: { _ in finishGesture() })
             }
         }
-        .onChange(of: draft.canvasSize) { _ in revalidateGeometry() }
         .onChange(of: draft.gap) { _ in revalidateGeometry() }
-        .onChange(of: draft.cells.map(\.rect)) { _ in revalidateGeometry() }
         .onChange(of: draft.cells.map(\.shape)) { _ in revalidateGeometry() }
         .onAppear { revalidateGeometry() }
     }
@@ -255,23 +281,27 @@ struct EditorView: View {
         .clipShape(MaskOutline(shape: cell.shape))
         .contentShape(MaskOutline(shape: cell.shape))
         .overlay {
-            if highlighted {
-                MaskOutline(shape: cell.shape)
-                    .stroke(swapping ? Color.orange : Color.accentColor, lineWidth: 3)
-                    .allowsHitTesting(false)
-            }
+            MaskOutline(shape: cell.shape)
+                .stroke(cell.border.color.color, lineWidth: cell.border.width * 2 * canvas.width / draft.canvasSize.width)
+                .clipShape(MaskOutline(shape: cell.shape)).allowsHitTesting(false)
         }
         .overlay {
             EditorTouchSurface(shape: cell.shape, additionalTouchRegion: touchRegion, onBegin: {
                 if !swapping && !backgroundEditing { selectedID = cell.id }
             }, onUpdate: { update in
                 guard !swapping, !backgroundEditing, resizingID == nil, let current = cellIndex(cell.id) else { return }
-                if mode == .mask {
+                if activeTool != .photo {
                     var rect = draft.cells[current].rect
-                    rect.origin.x += (update.current.x - update.previous.x) / canvas.width
-                    rect.origin.y += (update.current.y - update.previous.y) / canvas.height
+                    let delta = rotated(CGSize(width: update.current.x - update.previous.x,
+                                               height: update.current.y - update.previous.y), by: cell.angle)
+                    rect.origin.x += delta.width / canvas.width
+                    rect.origin.y += delta.height / canvas.height
+                    let center = CGPoint(x: rect.midX, y: rect.midY)
+                    rect.size.width *= update.scale; rect.size.height *= update.scale
+                    rect.origin = CGPoint(x: center.x - rect.width / 2, y: center.y - rect.height / 2)
+                    draft.cells[current].angle = normalizedAngle(cell.angle + update.rotation)
                     setMaskRect(rect, id: cell.id)
-                } else if mode == .photo, draft.cells[current].photo != nil {
+                } else if draft.cells[current].photo != nil {
                     applyPhotoGesture(target: .cell(cell.id), size: size, update: update)
                 }
             }, onEnd: { tapped in
@@ -286,59 +316,241 @@ struct EditorView: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { selectCell(cell.id) }
         .accessibilityIdentifier("cell-\(index)")
-        .overlay(alignment: .bottomTrailing) {
-            if mode == .mask && highlighted {
-                resizeHandle(id: cell.id, canvas: canvas)
+        .rotationEffect(.radians(cell.angle))
+    }
+
+    @ViewBuilder private func layerView(_ id: UUID, canvas: CGSize) -> some View {
+        if let index = cellIndex(id) {
+            let cell = draft.cells[index]
+            let frame = CollageGeometry.frame(cell: cell, canvas: canvas, gap: draft.gap * canvas.width / draft.canvasSize.width)
+            photoCell(cell, index: index, size: frame.size, canvas: canvas)
+                .position(x: frame.midX, y: frame.midY)
+        } else if let layer = draft.imageLayers.first(where: { $0.id == id }) {
+            let size = CGSize(width: layer.size.width * canvas.width / draft.canvasSize.width,
+                              height: layer.size.height * canvas.height / draft.canvasSize.height)
+            Image(uiImage: layer.photo.thumbnail).resizable()
+                .frame(width: size.width, height: size.height)
+                .overlay(layerTouch(id, size: size, angle: layer.angle, canvas: canvas))
+                .rotationEffect(.radians(layer.angle))
+                .position(x: layer.center.x * canvas.width, y: layer.center.y * canvas.height)
+                .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
+                .accessibilityLabel("图片图层").accessibilityIdentifier("imageLayer-\(id.uuidString)")
+        } else if let layer = draft.textLayers.first(where: { $0.id == id }) {
+            let intrinsic = CollageTextRenderer.size(of: layer, canvasSize: draft.canvasSize)
+            let size = CGSize(width: intrinsic.width * layer.scale * canvas.width / draft.canvasSize.width,
+                              height: intrinsic.height * layer.scale * canvas.height / draft.canvasSize.height)
+            CollageTextGlyphs(layer: layer, canvasSize: draft.canvasSize)
+                .frame(width: size.width, height: size.height)
+                .overlay(layerTouch(id, size: size, angle: layer.angle, canvas: canvas))
+                .rotationEffect(.radians(layer.angle))
+                .position(x: layer.center.x * canvas.width, y: layer.center.y * canvas.height)
+                .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
+                .accessibilityLabel("文字：\(layer.text)").accessibilityIdentifier("textLayer-\(id.uuidString)")
+        }
+    }
+
+    private func layerTouch(_ id: UUID, size: CGSize, angle: Double, canvas: CGSize) -> some View {
+        EditorTouchSurface(shape: .rectangle, onBegin: { selectedID = id }, onUpdate: { update in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let old = CGSize(width: update.previous.x - center.x, height: update.previous.y - center.y)
+            let turned = rotated(old, by: update.rotation)
+            let local = CGSize(width: update.current.x - center.x - turned.width * update.scale,
+                               height: update.current.y - center.y - turned.height * update.scale)
+            moveLayer(id, by: rotated(local, by: angle), canvas: canvas)
+            scaleLayer(id, by: update.scale)
+            rotateLayer(id, by: update.rotation)
+        }, onEnd: { _ in })
+    }
+
+    private struct SelectionFrame {
+        var center: CGPoint
+        var size: CGSize
+        var angle: Double
+        var photo: Bool = false
+    }
+
+    private func selectionFrame(canvas: CGSize) -> SelectionFrame? {
+        guard let id = selectedID else { return nil }
+        if let index = cellIndex(id) {
+            let cell = draft.cells[index]
+            let frame = CollageGeometry.frame(cell: cell, canvas: canvas, gap: draft.gap * canvas.width / draft.canvasSize.width)
+            if activeTool == .photo, let photo = cell.photo {
+                let placement = CollageGeometry.placement(source: photo.pixelSize, cell: frame.size, transform: cell.transform)
+                let offset = rotated(placement.offset, by: cell.angle)
+                return SelectionFrame(center: CGPoint(x: frame.midX + offset.width, y: frame.midY + offset.height),
+                                      size: placement.imageSize, angle: cell.angle + placement.angle, photo: true)
+            }
+            return SelectionFrame(center: CGPoint(x: frame.midX, y: frame.midY), size: frame.size, angle: cell.angle)
+        }
+        if let layer = draft.imageLayers.first(where: { $0.id == id }) {
+            return SelectionFrame(center: CGPoint(x: layer.center.x * canvas.width, y: layer.center.y * canvas.height),
+                                  size: CGSize(width: layer.size.width * canvas.width / draft.canvasSize.width,
+                                               height: layer.size.height * canvas.height / draft.canvasSize.height), angle: layer.angle)
+        }
+        if let layer = draft.textLayers.first(where: { $0.id == id }) {
+            let size = CollageTextRenderer.size(of: layer, canvasSize: draft.canvasSize)
+            return SelectionFrame(center: CGPoint(x: layer.center.x * canvas.width, y: layer.center.y * canvas.height),
+                                  size: CGSize(width: size.width * layer.scale * canvas.width / draft.canvasSize.width,
+                                               height: size.height * layer.scale * canvas.height / draft.canvasSize.height), angle: layer.angle)
+        }
+        return nil
+    }
+
+    @ViewBuilder private func selectedOutline(canvas: CGSize) -> some View {
+        if let id = selectedID, let frame = selectionFrame(canvas: canvas) {
+            let isMask = cellIndex(id) != nil && !frame.photo
+            TransformSelectionBox(size: frame.size, angle: frame.angle, tint: isMask ? .cyan : .white,
+                                  identifier: frame.photo ? "photo-selection" : isMask ? "mask-selection-box" : "layer-selection",
+                                  onMove: { delta in moveSelection(id, by: delta, canvas: canvas) },
+                                  onScale: { factor in scaleSelection(id, by: factor) },
+                                  onRotate: { delta in rotateSelection(id, by: delta) })
+                .position(frame.center)
+            VStack(spacing: 4) {
+                Text(frame.photo ? "照片 · 白框为原图范围" : isMask ? "蒙版 · 蓝框" : "图层 · 白框")
+                    .font(.caption2).padding(4).background(.regularMaterial, in: Capsule())
+                if let layer = draft.textLayers.first(where: { $0.id == id }) {
+                    Button("编辑文字") { textComposer = layer }
+                        .buttonStyle(.borderedProminent).accessibilityIdentifier("text-edit")
+                }
+            }
+            .position(x: min(canvas.width - 65, max(65, frame.center.x)), y: max(18, frame.center.y - frame.size.height / 2 - 30))
+        }
+    }
+
+    private func moveSelection(_ id: UUID, by delta: CGSize, canvas: CGSize) {
+        if let index = cellIndex(id) {
+            let cell = draft.cells[index]
+            if activeTool == .photo, cell.photo != nil {
+                let local = rotated(delta, by: -cell.angle)
+                let frame = CollageGeometry.frame(cell: cell, canvas: canvas, gap: draft.gap * canvas.width / draft.canvasSize.width)
+                var value = cell.transform
+                value.offset.width += local.width / frame.width
+                value.offset.height += local.height / frame.height
+                setTransform(value, for: .cell(id))
+            } else {
+                var rect = cell.rect
+                rect.origin.x += delta.width / canvas.width; rect.origin.y += delta.height / canvas.height
+                setMaskRect(rect, id: id)
+            }
+        } else { moveLayer(id, by: delta, canvas: canvas) }
+    }
+
+    private func scaleSelection(_ id: UUID, by factor: CGFloat) {
+        guard factor.isFinite, factor > 0 else { return }
+        if let index = cellIndex(id) {
+            if activeTool == .photo, draft.cells[index].photo != nil {
+                var value = draft.cells[index].transform
+                value.zoom *= Double(factor)
+                setTransform(value, for: .cell(id))
+            } else {
+                var rect = draft.cells[index].rect
+                let center = CGPoint(x: rect.midX, y: rect.midY)
+                rect.size.width *= factor; rect.size.height *= factor
+                rect.origin = CGPoint(x: center.x - rect.width / 2, y: center.y - rect.height / 2)
+                setMaskRect(rect, id: id)
+            }
+        } else { scaleLayer(id, by: Double(factor)) }
+    }
+
+    private func rotateSelection(_ id: UUID, by delta: Double) {
+        if let index = cellIndex(id) {
+            if activeTool == .photo, draft.cells[index].photo != nil {
+                var value = draft.cells[index].transform
+                value.angle = normalizedAngle(value.angle + delta)
+                setTransform(value, for: .cell(id))
+            } else {
+                draft.cells[index].angle = normalizedAngle(draft.cells[index].angle + delta)
+                setMaskRect(draft.cells[index].rect, id: id)
+            }
+        } else { rotateLayer(id, by: delta) }
+    }
+
+    private func moveLayer(_ id: UUID, by delta: CGSize, canvas: CGSize) {
+        func move(_ center: CGPoint) -> CGPoint {
+            CGPoint(x: min(1, max(0, center.x + delta.width / canvas.width)),
+                    y: min(1, max(0, center.y + delta.height / canvas.height)))
+        }
+        if let index = draft.imageLayers.firstIndex(where: { $0.id == id }) {
+            draft.imageLayers[index].center = move(draft.imageLayers[index].center)
+        } else if let index = draft.textLayers.firstIndex(where: { $0.id == id }) {
+            draft.textLayers[index].center = move(draft.textLayers[index].center)
+        }
+    }
+
+    private func scaleLayer(_ id: UUID, by factor: Double) {
+        guard factor.isFinite, factor > 0 else { return }
+        if let index = draft.imageLayers.firstIndex(where: { $0.id == id }) {
+            let old = draft.imageLayers[index].size
+            let edge = max(old.width, old.height)
+            let multiplier = min(32768, max(16, edge * factor)) / max(1, edge)
+            draft.imageLayers[index].size = CGSize(width: old.width * multiplier, height: old.height * multiplier)
+        } else if let index = draft.textLayers.firstIndex(where: { $0.id == id }) {
+            draft.textLayers[index].scale = min(16, max(0.1, draft.textLayers[index].scale * factor))
+        }
+    }
+
+    private func rotateLayer(_ id: UUID, by delta: Double) {
+        if let index = draft.imageLayers.firstIndex(where: { $0.id == id }) {
+            draft.imageLayers[index].angle = normalizedAngle(draft.imageLayers[index].angle + delta)
+        } else if let index = draft.textLayers.firstIndex(where: { $0.id == id }) {
+            draft.textLayers[index].angle = normalizedAngle(draft.textLayers[index].angle + delta)
+        }
+    }
+
+    private func rotated(_ offset: CGSize, by angle: Double) -> CGSize {
+        CGSize(width: cos(angle) * offset.width - sin(angle) * offset.height,
+               height: sin(angle) * offset.width + cos(angle) * offset.height)
+    }
+
+    private func normalizedAngle(_ angle: Double) -> Double { atan2(sin(angle), cos(angle)) }
+
+    private func canvasHandles(size: CGSize) -> some View {
+        ZStack {
+            ForEach(0..<4) { edge in
+                Capsule().fill(Color.accentColor).frame(width: edge < 2 ? 12 : 44, height: edge < 2 ? 44 : 12)
+                    .frame(width: 44, height: 44)
+                    .overlay(EditorTouchSurface(shape: .rectangle, onBegin: {}, onUpdate: { update in
+                        let dx = (update.current.x - update.previous.x) * draft.canvasSize.width / size.width
+                        let dy = (update.current.y - update.previous.y) * draft.canvasSize.height / size.height
+                        var inset = UIEdgeInsets.zero
+                        switch edge { case 0: inset.left = -dx; case 1: inset.right = dx; case 2: inset.top = -dy; default: inset.bottom = dy }
+                        resizeCanvas(inset)
+                    }, onEnd: { _ in }))
+                    .position(x: edge == 0 ? 0 : edge == 1 ? size.width : size.width / 2,
+                              y: edge == 2 ? 0 : edge == 3 ? size.height : size.height / 2)
+                    .accessibilityLabel(["左边界", "右边界", "上边界", "下边界"][edge])
+                    .accessibilityIdentifier("canvas-edge-\(edge)")
             }
         }
     }
 
-    private func resizeHandle(id: UUID, canvas: CGSize) -> some View {
-        Image(systemName: "arrow.up.left.and.arrow.down.right")
-            .font(.system(size: 14, weight: .bold))
-            .foregroundColor(.white)
-            .frame(width: 32, height: 32)
-            .background(Color.accentColor, in: Circle())
-            .contentShape(Rectangle())
-            .overlay {
-                EditorTouchSurface(shape: .rectangle, onBegin: {
-                    finishGesture()
-                    resizingID = id
-                }, onUpdate: { update in
-                    guard let index = cellIndex(id) else { return }
-                    var rect = draft.cells[index].rect
-                    rect.size.width += (update.current.x - update.previous.x) / canvas.width
-                    rect.size.height += (update.current.y - update.previous.y) / canvas.height
-                    setMaskRect(rect, id: id)
-                }, onEnd: { _ in finishGesture() })
-            }
-            .accessibilityLabel("拖动调整蒙版宽高")
-            .accessibilityHint("也可使用下方蒙版宽度与高度输入框")
-            .accessibilityIdentifier("mask-resize")
+    private func resizeCanvas(_ insets: UIEdgeInsets) {
+        CanvasEditing.resize(&document.draft, insets: insets)
+        aspectRatio = .custom
     }
 
     private var toolDock: some View {
         HStack(spacing: 0) {
             ForEach(EditorInspector.allCases, id: \.self) { item in
                 Button {
+                    activeTool = item
                     if inspector == item { closeInspector(); return }
                     finishGesture()
                     navigatingCanvas = false; precise = false; inspector = item
                     switch item {
-                    case .photo: mode = .photo; backgroundEditing = false
-                    case .mask: mode = .mask; backgroundEditing = false
-                    case .background: mode = .photo; backgroundEditing = draft.background.photo != nil
+                    case .photo, .mask: backgroundEditing = false
+                    case .background: backgroundEditing = draft.background.photo != nil
                     case .canvas: break
                     }
                 } label: { toolLabel(item.rawValue, item.icon) }
-                .foregroundStyle(inspector == item ? Color.accentColor : .primary)
+                .foregroundStyle(activeTool == item ? Color.accentColor : .primary)
                 .accessibilityIdentifier("tool-\(item.key)")
             }
             Button {
                 closeInspector(); navigatingCanvas = false
-                textComposer = CollageTextLayer(fontSize: draft.canvasSize.width * 0.07)
-            } label: { toolLabel("加文字", "textformat") }
-            .accessibilityIdentifier("tool-text")
+                showingAdd = true
+            } label: { toolLabel("添加", "plus") }
+            .accessibilityIdentifier("tool-add")
         }.buttonStyle(.plain)
     }
 
@@ -359,11 +571,7 @@ struct EditorView: View {
                     if precise { photoControls }
                 }
             case .mask:
-                maskActions
-                if let index = selectedIndex {
-                    precisionToggle
-                    if precise { maskControls(index: index) }
-                }
+                EmptyView() // The native reorderable List is hosted outside the inspector ScrollView.
             case .background:
                 backgroundControls
                 if backgroundEditing { precisionToggle; if precise { photoControls } }
@@ -409,14 +617,17 @@ struct EditorView: View {
                 .accessibilityIdentifier("mask-selection")
             }
             if let id = selectedID, !backgroundEditing {
-                Button {
-                    finishGesture()
-                    sourceTarget = .cell(id)
-                } label: {
-                    Label("选择或替换照片", systemImage: "photo.on.rectangle")
+                if cellIndex(id) != nil || draft.imageLayers.contains(where: { $0.id == id }) {
+                    Button {
+                        finishGesture()
+                        pickerTarget = cellIndex(id) != nil ? .cell(id) : .image(id)
+                    } label: { Label("选择照片", systemImage: "photo.on.rectangle") }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("mask-fill")
+                } else if let layer = draft.textLayers.first(where: { $0.id == id }) {
+                    Button("编辑文字") { textComposer = layer }
+                        .accessibilityIdentifier("text-edit-inspector")
                 }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("mask-fill")
             }
         }
     }
@@ -446,6 +657,8 @@ struct EditorView: View {
                 updateActive { $0.angle = value * .pi / 180 }
             }), range: -180...180,
                             display: String(format: "%.1f°", activeTransform.angle * 180 / .pi), identifier: "rotation-slider")
+            Button("旋转归零") { updateActive { $0.angle = 0 } }
+                .accessibilityIdentifier("rotation-zero")
             numberField("旋转角度（°）", value: Binding(get: { activeTransform.angle * 180 / .pi }, set: { value in
                 updateActive { $0.angle = value * .pi / 180 }
             }), identifier: "rotation-value")
@@ -484,96 +697,112 @@ struct EditorView: View {
             numberField(horizontal ? "水平位置（%）" : "垂直位置（%）",
                         value: Binding(get: { binding.wrappedValue * 100 }, set: { binding.wrappedValue = $0 / 100 }),
                         identifier: horizontal ? "photo-x" : "photo-y")
+            Button(horizontal ? "水平归零" : "垂直归零") { binding.wrappedValue = 0 }
+                .accessibilityIdentifier(horizontal ? "photo-x-zero" : "photo-y-zero")
         }
     }
 
-    private func maskControls(index: Int) -> some View {
-        let cell = draft.cells[index]
-        return VStack(alignment: .leading, spacing: 14) {
-            Picker("蒙版形状", selection: Binding(get: {
-                cellIndex(cell.id).map { draft.cells[$0].shape.kind } ?? .rectangle
-            }, set: { kind in
-                guard let current = cellIndex(cell.id) else { return }
-                draft.cells[current].shape = MaskShape(kind: kind, points: kind == .polygon ? cell.shape.points : nil)
-            })) {
-                Text("矩形").tag(MaskKind.rectangle)
-                Text("圆角").tag(MaskKind.rounded)
-                Text("椭圆").tag(MaskKind.ellipse)
-                if cell.shape.kind == .polygon { Text("多边形").tag(MaskKind.polygon) }
-            }
-            .pickerStyle(.menu)
-            .accessibilityIdentifier("mask-shape")
-            maskDimensionControl(id: cell.id, component: .x)
-            maskDimensionControl(id: cell.id, component: .y)
-            maskDimensionControl(id: cell.id, component: .width)
-            maskDimensionControl(id: cell.id, component: .height)
-            HStack {
-                Button("下移一层") { reorderSelected(by: -1) }
-                    .disabled(index == 0)
-                    .accessibilityIdentifier("mask-backward")
-                Spacer()
-                Button("上移一层") { reorderSelected(by: 1) }
-                    .disabled(index == draft.cells.count - 1)
-                    .accessibilityIdentifier("mask-forward")
-            }
-            Text("拖动蒙版改变位置，拖动右下角圆形手柄改变宽高。尺寸为画布的 4–200%；可部分超出画布，但保留可见区域。照片会同步约束，避免移丢。")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .disabled(swapping)
-    }
-
-    private func maskDimensionControl(id: UUID, component: EditorRectComponent) -> some View {
-        let binding = Binding<Double>(get: {
-            guard let index = cellIndex(id) else { return 0 }
-            return Double(component.value(in: draft.cells[index].rect)) * 100
-        }, set: { value in
-            guard value.isFinite, let index = cellIndex(id) else { return }
-            finishGesture()
-            var rect = draft.cells[index].rect
-            component.set(CGFloat(value / 100), in: &rect)
-            setMaskRect(rect, id: id)
-        })
-        let value = binding.wrappedValue
-        return VStack(spacing: 8) {
-            precisionSlider(title: component.title, value: binding,
-                            range: component.isSize ? 4...200 : -200...100,
-                            display: String(format: "%.1f%%", value), identifier: "mask-\(component.rawValue)-slider")
-            numberField("\(component.title)（%）", value: binding, identifier: "mask-\(component.rawValue)")
-        }
-    }
-
-    private var maskActions: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Menu {
-                Button("矩形蒙版") { addMask(shape: .rectangle) }
-                Button("圆角蒙版") { addMask(shape: .rounded) }
-                Button("椭圆蒙版") { addMask(shape: .ellipse) }
-            } label: {
-                Label("添加蒙版（\(draft.cells.count)/\(draft.targetCount)）", systemImage: "plus.rectangle")
-            }
-            .disabled(draft.cells.count >= draft.targetCount)
-            .accessibilityIdentifier("mask-add")
-            if let index = selectedIndex {
-                if draft.cells[index].photo != nil {
-                    Button("清空当前蒙版照片") {
-                        finishGesture()
-                        draft.cells[index].photo = nil
-                        draft.cells[index].transform = PhotoTransform()
+    private var layersInspector: some View {
+        List {
+            Section("添加蒙版") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 65))], spacing: 10) {
+                    ForEach(Array(MaskShape.presets.enumerated()), id: \.offset) { index, preset in
+                        Button { addMask(shape: preset.shape) } label: {
+                            VStack(spacing: 4) {
+                                MaskOutline(shape: preset.shape).stroke(Color.accentColor, lineWidth: 2).frame(width: 30, height: 24)
+                                Text(preset.name).font(.caption)
+                            }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("mask-add-\(index)")
                     }
-                    .accessibilityIdentifier("mask-clear")
                 }
-                Button(role: .destructive) { removeSelectedMask() } label: {
-                    Label("移除当前蒙版", systemImage: "trash")
+            }.moveDisabled(true).deleteDisabled(true)
+            if let index = selectedIndex {
+                Section("蒙版边框") { borderControls(index: index) }
+                    .moveDisabled(true).deleteDisabled(true)
+            }
+            Section("图层（上面的行显示在最上层）") {
+                ForEach(Array(draft.orderedLayerIDs.reversed()), id: \.self) { id in
+                    HStack {
+                        Button { selectedID = id; backgroundEditing = false } label: {
+                            HStack {
+                                Image(systemName: cellIndex(id) != nil ? "square.on.square" : draft.textLayers.contains(where: { $0.id == id }) ? "textformat" : "photo")
+                                Text(layerTitle(id)).lineLimit(1)
+                                Spacer()
+                                if selectedID == id { Image(systemName: "checkmark.circle.fill") }
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        Button(role: .destructive) { removeLayer(id) } label: { Image(systemName: "trash") }
+                            .buttonStyle(.borderless).accessibilityLabel("删除\(layerTitle(id))")
+                    }.accessibilityIdentifier("layer-row-\(id.uuidString)")
                 }
-                .accessibilityIdentifier("mask-remove")
+                .onMove { source, destination in
+                    var order = Array(draft.orderedLayerIDs.reversed())
+                    order.move(fromOffsets: source, toOffset: destination)
+                    draft.layerOrder = Array(order.reversed())
+                }
             }
         }
+        .listStyle(.plain)
+        .environment(\.editMode, .constant(.active))
+        .accessibilityIdentifier("layer-list")
+    }
+
+    private func layerTitle(_ id: UUID) -> String {
+        if let index = cellIndex(id) { return "蒙版 \(index + 1)" }
+        if let layer = draft.textLayers.first(where: { $0.id == id }) { return "文字：\(layer.text)" }
+        return "图片"
+    }
+
+    private func borderControls(index: Int) -> some View {
+        let colors: [(String, CanvasColor)] = [
+            ("白", CanvasColor()), ("黑", CanvasColor(red: 0, green: 0, blue: 0)),
+            ("米", CanvasColor(red: 0.96, green: 0.9, blue: 0.76)),
+            ("红", CanvasColor(red: 0.9, green: 0.18, blue: 0.25)),
+            ("蓝", CanvasColor(red: 0.15, green: 0.5, blue: 0.95))]
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button("无") { draft.cells[index].border.width = 0 }
+                    .accessibilityIdentifier("border-none")
+                ForEach(colors.indices, id: \.self) { i in
+                    Button {
+                        draft.cells[index].border.color = colors[i].1
+                        if draft.cells[index].border.width == 0 { draft.cells[index].border.width = max(2, draft.canvasSize.width * 0.008) }
+                    } label: {
+                        Circle().fill(colors[i].1.color).overlay(Circle().stroke(.gray)).frame(width: 26, height: 26)
+                    }.accessibilityLabel("\(colors[i].0)色边框").accessibilityIdentifier("border-color-\(i)")
+                }
+            }.buttonStyle(.borderless)
+            Slider(value: Binding(get: { Double(draft.cells[index].border.width) }, set: { draft.cells[index].border.width = $0 }),
+                   in: 0...max(50, draft.canvasSize.width * 0.05))
+                .accessibilityLabel("边框宽度").accessibilityIdentifier("border-width")
+        }
+    }
+
+    private func removeLayer(_ id: UUID) {
+        draft.cells.removeAll { $0.id == id }
+        draft.imageLayers.removeAll { $0.id == id }
+        draft.textLayers.removeAll { $0.id == id }
+        draft.layerOrder.removeAll { $0 == id }
+        if selectedID == id { selectedID = draft.orderedLayerIDs.last }
+        swapFirstID = nil; swapping = false
     }
 
     private var canvasControls: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("画布").font(.headline)
-            TextField("作品名称", text: $draft.title)
+            HStack {
+                Button("四边扩大") {
+                    resizeCanvas(UIEdgeInsets(top: draft.canvasSize.height * 0.05, left: draft.canvasSize.width * 0.05,
+                                               bottom: draft.canvasSize.height * 0.05, right: draft.canvasSize.width * 0.05))
+                }.accessibilityIdentifier("canvas-grow")
+                Button("四边缩小") {
+                    resizeCanvas(UIEdgeInsets(top: -draft.canvasSize.height * 0.05, left: -draft.canvasSize.width * 0.05,
+                                               bottom: -draft.canvasSize.height * 0.05, right: -draft.canvasSize.width * 0.05))
+                }.accessibilityIdentifier("canvas-shrink")
+            }.buttonStyle(.bordered)
+            Text("拖动画布四边的蓝色手柄增减留白；图片和文字保持原有像素大小。")
+                .font(.caption).foregroundStyle(.secondary)
+            TextField("作品名称", text: $document.draft.title)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("canvas-title")
             Text("原生尺寸：\(String(format: "%.0f", Double(draft.canvasSize.width))) × \(String(format: "%.0f", Double(draft.canvasSize.height))) 像素")
@@ -610,7 +839,7 @@ struct EditorView: View {
             }
             Button {
                 finishGesture()
-                sourceTarget = .background
+                pickerTarget = .background
             } label: {
                 Label(draft.background.photo == nil ? "选择背景照片" : "替换背景照片", systemImage: "photo")
             }
@@ -618,7 +847,6 @@ struct EditorView: View {
             if draft.background.photo != nil {
                 Button(backgroundEditing ? "返回蒙版照片编辑" : "调整背景照片") {
                     finishGesture()
-                    mode = .photo
                     backgroundEditing.toggle()
                     swapping = false
                     swapFirstID = nil
@@ -672,66 +900,10 @@ struct EditorView: View {
         Binding(get: { Double(horizontal ? draft.canvasSize.width : draft.canvasSize.height) }, set: { value in
             guard value.isFinite, value >= 1 else { return }
             finishGesture()
-            if horizontal { draft.canvasSize.width = CGFloat(value.rounded()) }
-            else { draft.canvasSize.height = CGFloat(value.rounded()) }
-            aspectRatio = .custom
+            let difference = CGFloat(value.rounded()) - (horizontal ? draft.canvasSize.width : draft.canvasSize.height)
+            resizeCanvas(horizontal ? UIEdgeInsets(top: 0, left: difference / 2, bottom: 0, right: difference / 2)
+                                    : UIEdgeInsets(top: difference / 2, left: 0, bottom: difference / 2, right: 0))
         })
-    }
-
-    private func sourceChooser(target: EditorPhotoTarget) -> some View {
-        NavigationView {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("素材可重复用于多个蒙版，也可用作背景；替换或移除蒙版不会删除素材。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Button {
-                        requestedPicker = target
-                        sourceTarget = nil
-                    } label: {
-                        Label("从系统相册选择", systemImage: "photo.badge.plus")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("source-system-picker")
-                    if draft.photos.isEmpty {
-                        Text("暂无素材，请从系统相册选择一张照片。")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(Array(draft.photos.enumerated()), id: \.element.id) { index, photo in
-                        Button {
-                            assignPhoto(photo, to: target)
-                            sourceTarget = nil
-                        } label: {
-                            HStack(spacing: 14) {
-                                Image(uiImage: photo.thumbnail).resizable().scaledToFill()
-                                    .frame(width: 76, height: 76).clipped()
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text("照片 \(index + 1)").font(.headline)
-                                    Text("\(Int(photo.pixelSize.width)) × \(Int(photo.pixelSize.height))")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "arrow.turn.down.right")
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("使用照片 \(index + 1)")
-                        .accessibilityIdentifier("source-photo-\(index)")
-                    }
-                }
-                .padding()
-            }
-            .navigationTitle(target == .background ? "背景照片" : "选择蒙版照片")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { sourceTarget = nil }
-                        .accessibilityIdentifier("source-cancel")
-                }
-            }
-        }
-        .navigationViewStyle(.stack)
     }
 
     @ViewBuilder private var loadingOverlay: some View {
@@ -770,7 +942,7 @@ struct EditorView: View {
             }
             return "请依次轻点要交换的两格照片"
         }
-        if mode == .mask { return "蒙版模式：轻点选择 · 拖动移动 · 右下角手柄调整宽高" }
+        if activeTool != .photo { return "蒙版模式：拖动移动 · 四角缩放 · 圆形手柄旋转" }
         return backgroundEditing ? "正在调整背景：拖动平移 · 双指缩放和旋转" : "照片模式：轻点选择 · 拖动平移 · 双指缩放和旋转"
     }
 
@@ -778,6 +950,7 @@ struct EditorView: View {
         switch target {
         case .background: return draft.background.transform
         case .cell(let id): return cellIndex(id).map { draft.cells[$0].transform }
+        case .image, .newImage: return nil
         }
     }
 
@@ -792,17 +965,18 @@ struct EditorView: View {
             guard let index = cellIndex(id), let photo = draft.cells[index].photo else { return }
             let cell = draft.cells[index]
             let frame = CollageGeometry.frame(cell: cell, canvas: draft.canvasSize, gap: draft.gap)
-            let visible = frame.intersection(CGRect(origin: .zero, size: draft.canvasSize))
-                .offsetBy(dx: -frame.minX, dy: -frame.minY)
+            let visible = CGRect(x: -frame.minX, y: -frame.minY, width: draft.canvasSize.width, height: draft.canvasSize.height)
             draft.cells[index].transform = CollageGeometry.boundedTransform(value, source: photo.pixelSize,
-                                                                           cell: frame.size, shape: cell.shape, visibleRect: visible)
+                                                                           cell: frame.size, shape: cell.shape, visibleRect: visible,
+                                                                           maskAngle: cell.angle)
+        case .image, .newImage: break
         }
     }
 
     private func setMaskRect(_ rect: CGRect, id: UUID) {
         guard let index = cellIndex(id) else { return }
         draft.cells[index].rect = CollageGeometry.boundedMaskRect(rect, shape: draft.cells[index].shape,
-                                                                 canvas: draft.canvasSize, gap: draft.gap)
+                                                                 canvas: draft.canvasSize, gap: draft.gap, angle: draft.cells[index].angle)
         setTransform(draft.cells[index].transform, for: .cell(id))
     }
 
@@ -863,36 +1037,21 @@ struct EditorView: View {
     }
 
     private func addMask(shape: MaskShape) {
-        guard draft.cells.count < draft.targetCount else { return }
         finishGesture()
         let offset = CGFloat(draft.cells.count % 4) * 0.04
         let cell = CollageCell(rect: CGRect(x: 0.15 + offset, y: 0.15 + offset, width: 0.6, height: 0.6), shape: shape)
+        draft.layerOrder = draft.orderedLayerIDs + [cell.id]
         draft.cells.append(cell)
         selectedID = cell.id
-        mode = .mask
+        activeTool = .mask
         backgroundEditing = false
         swapping = false
         swapFirstID = nil
     }
 
-    private func removeSelectedMask() {
-        guard let index = selectedIndex else { return }
-        finishGesture()
-        draft.cells.remove(at: index)
-        selectedID = draft.cells.isEmpty ? nil : draft.cells[min(index, draft.cells.count - 1)].id
-        swapping = false
-        swapFirstID = nil
-    }
-
-    private func reorderSelected(by distance: Int) {
-        guard let index = selectedIndex, draft.cells.indices.contains(index + distance) else { return }
-        finishGesture()
-        draft.cells.swapAt(index, index + distance)
-    }
-
     private func assignPhoto(_ photo: PhotoInput, to target: EditorPhotoTarget) {
         finishGesture()
-        sourceLifetime.register([photo])
+        document.register([photo])
         if !draft.photos.contains(where: { $0.id == photo.id }) { draft.photos.append(photo) }
         switch target {
         case .background:
@@ -903,18 +1062,35 @@ struct EditorView: View {
             draft.cells[index].photo = photo
             draft.cells[index].transform = PhotoTransform()
             selectedID = id
+        case .image(let id):
+            guard let index = draft.imageLayers.firstIndex(where: { $0.id == id }) else { return }
+            draft.imageLayers[index].photo = photo
+            draft.imageLayers[index].size.height = draft.imageLayers[index].size.width * photo.pixelSize.height / photo.pixelSize.width
+            selectedID = id
+        case .newImage:
+            let scale = min(draft.canvasSize.width * 0.65 / photo.pixelSize.width, draft.canvasSize.height * 0.65 / photo.pixelSize.height)
+            let layer = CollageImageLayer(photo: photo, size: CGSize(width: photo.pixelSize.width * scale, height: photo.pixelSize.height * scale))
+            draft.layerOrder = draft.orderedLayerIDs + [layer.id]
+            draft.imageLayers.append(layer)
+            selectedID = layer.id
         }
-        mode = .photo
+        if case .cell = target { activeTool = .photo }
         backgroundEditing = target == .background
         swapping = false
         swapFirstID = nil
         if let value = transform(for: target) { setTransform(value, for: target) }
     }
 
-    private func presentRequestedPicker() {
-        guard let target = requestedPicker else { return }
-        requestedPicker = nil
-        pickerTarget = target
+    private func performPendingAdd() {
+        let action = pendingAdd
+        pendingAdd = nil
+        backgroundEditing = false
+        activeTool = .mask
+        switch action {
+        case .text: textComposer = CollageTextLayer(fontSize: min(512, draft.canvasSize.width * 0.07))
+        case .image: pickerTarget = .newImage
+        case nil: break
+        }
     }
 
     private func loadPendingSelection() {
@@ -924,7 +1100,6 @@ struct EditorView: View {
         selectionLoader.load(results, count: 1) { result in
             switch result {
             case .success(let photos):
-                sourceLifetime.register(photos)
                 if let photo = photos.first { assignPhoto(photo, to: target) }
             case .failure(let failure): error = failure.localizedDescription
             }
@@ -942,13 +1117,10 @@ private enum EditorInspector: String, CaseIterable {
     }
 }
 
-private enum EditorMode: String, CaseIterable, Identifiable {
-    case photo = "照片", mask = "蒙版"
-    var id: Self { self }
-}
+private enum EditorAddAction { case text, image }
 
 private enum EditorPhotoTarget: Hashable, Identifiable {
-    case cell(UUID), background
+    case cell(UUID), image(UUID), background, newImage
     var id: Self { self }
 }
 
@@ -1118,35 +1290,6 @@ private final class EditorTouchRecognizer: UIGestureRecognizer, UIGestureRecogni
     }
 }
 
-private enum EditorRectComponent: String {
-    case x, y, width, height
-    var isSize: Bool { self == .width || self == .height }
-    var title: String {
-        switch self {
-        case .x: return "蒙版 X"
-        case .y: return "蒙版 Y"
-        case .width: return "蒙版宽度"
-        case .height: return "蒙版高度"
-        }
-    }
-    func value(in rect: CGRect) -> CGFloat {
-        switch self {
-        case .x: return rect.origin.x
-        case .y: return rect.origin.y
-        case .width: return rect.width
-        case .height: return rect.height
-        }
-    }
-    func set(_ value: CGFloat, in rect: inout CGRect) {
-        switch self {
-        case .x: rect.origin.x = value
-        case .y: rect.origin.y = value
-        case .width: rect.size.width = value
-        case .height: rect.size.height = value
-        }
-    }
-}
-
 private enum EditorAspectRatio: String, CaseIterable, Identifiable {
     case original, custom, square, fourThree, threeFour, threeTwo, twoThree, sixteenNine, nineSixteen
     var id: Self { self }
@@ -1236,13 +1379,3 @@ private enum EditorNumberFormat {
     }()
 }
 
-// Export navigation must retain every imported source, including replaced photos.
-// Only destruction of the editing session releases the registered files.
-private final class EditorSourceLifetime: ObservableObject {
-    private var urls = Set<URL>()
-    init(photos: [PhotoInput]) { register(photos) }
-    func register(_ photos: [PhotoInput]) { urls.formUnion(photos.map(\.url)) }
-    deinit {
-        for url in urls where url.isFileURL { try? FileManager.default.removeItem(at: url) }
-    }
-}

@@ -52,6 +52,30 @@ final class FlowTests: XCTestCase {
             XCTAssertEqual(scale, before / 2, accuracy: 0.01)
         }
         XCTAssertLessThan(scale, 1)
+        scrollTo(app.buttons["rotation-zero"], in: app)
+        app.buttons["rotation-zero"].tap()
+        XCTAssertEqual(app.sliders["rotation-slider"].value as? String, "0.0°")
+        scrollTo(app.buttons["photo-x-zero"], in: app)
+        app.buttons["photo-x-zero"].tap()
+        XCTAssertEqual(app.sliders["horizontal-offset-slider"].value as? String, "+0.0%")
+        scrollTo(app.buttons["photo-y-zero"], in: app)
+        app.buttons["photo-y-zero"].tap()
+        XCTAssertEqual(app.sliders["vertical-offset-slider"].value as? String, "+0.0%")
+        app.buttons["inspector-close"].tap()
+        let photoCorner = app.descendants(matching: .any)["photo-selection-bottom-right"].firstMatch
+        XCTAssertTrue(photoCorner.exists)
+        let corner = photoCorner.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        corner.press(forDuration: 0.1, thenDragTo: corner.withOffset(CGVector(dx: 15, dy: 15)))
+        let rotateHandle = app.descendants(matching: .any)["photo-selection-rotation"].firstMatch
+        let rotateStart = rotateHandle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        rotateStart.press(forDuration: 0.1, thenDragTo: rotateStart.withOffset(CGVector(dx: 24, dy: -8)))
+        screenshot(app, "PhotoSelectionHandles")
+        app.buttons["tool-photo"].tap()
+        app.buttons["precision-toggle"].tap()
+        let handleZoom = try XCTUnwrap(Double(try XCTUnwrap(zoom.value as? String).replacingOccurrences(of: "×", with: "")))
+        XCTAssertGreaterThan(handleZoom, scale)
+        let handleAngle = try XCTUnwrap(Double(try XCTUnwrap(app.sliders["rotation-slider"].value as? String).replacingOccurrences(of: "°", with: "")))
+        XCTAssertGreaterThan(abs(handleAngle), 3)
         app.buttons["inspector-close"].tap()
         let originalHeight = cell.frame.height
         app.buttons["view-zoom"].tap()
@@ -76,10 +100,30 @@ final class FlowTests: XCTestCase {
         // SwiftUI exposes the entire labeled row as the switch; tap the actual trailing control.
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         XCTAssertEqual(toggle.value as? String, "0")
+        let autoSave = app.switches["settings-autosave-draft"]
+        XCTAssertEqual(autoSave.value as? String, "0")
+        autoSave.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertEqual(autoSave.value as? String, "1")
         screenshot(app, "Settings")
         app.buttons["settings-done"].tap()
         try createCustomCanvas(app)
         try previewAndSave(app, expectPrompt: false)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["draft-save"].tap()
+        expectation(for: NSPredicate(format: "label == '草稿已保存'"), evaluatedWith: app.staticTexts["draft-status"])
+        waitForExpectations(timeout: 15)
+        app.terminate()
+        app.launch()
+        app.buttons["drafts-open"].tap()
+        let savedDraft = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'draft-row-'")).firstMatch
+        XCTAssertTrue(savedDraft.waitForExistence(timeout: 10))
+        savedDraft.tap()
+        XCTAssertTrue(app.buttons["tool-add"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'textLayer-'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'imageLayer-'")).firstMatch.exists)
+        app.buttons["tool-canvas"].tap()
+        XCTAssertTrue(app.staticTexts["canvas-dimensions"].label.contains("3200 × 2400"))
+        screenshot(app, "RestoredDraft")
     }
 
     @MainActor
@@ -88,17 +132,18 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(custom.waitForExistence(timeout: 10))
         custom.tap()
         app.buttons["tool-mask"].tap()
-        let add = app.buttons["mask-add"]
+        let add = app.buttons["mask-add-2"]
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["cell-0"].exists)
         scrollTo(add, in: app)
         add.tap()
-        app.buttons["椭圆蒙版"].tap()
+        scrollTo(app.buttons["border-color-0"], in: app)
+        app.buttons["border-color-0"].tap()
         app.buttons["inspector-close"].tap()
         let cell = app.buttons["cell-0"]
         XCTAssertTrue(cell.waitForExistence(timeout: 5))
         let before = cell.frame.size
-        let handle = app.descendants(matching: .any)["mask-resize"].firstMatch
+        let handle = app.descendants(matching: .any)["mask-selection-box-bottom-right"].firstMatch
         XCTAssertTrue(handle.exists, app.debugDescription)
         let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -35, dy: -25)))
@@ -107,16 +152,9 @@ final class FlowTests: XCTestCase {
 
         app.buttons["tool-photo"].tap()
         app.buttons["mask-fill"].tap()
-        app.buttons["source-system-picker"].tap()
-        let photos = app.images.matching(identifier: "PXGGridLayout-Info")
-        XCTAssertTrue(photos.element(boundBy: savedCount).waitForExistence(timeout: 60))
-        photos.element(boundBy: savedCount).tap()
-        // Single-selection PHPicker can finish immediately after the thumbnail tap.
-        let addPhoto = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '添加' OR label BEGINSWITH 'Add'")).firstMatch
-        if addPhoto.waitForExistence(timeout: 2) { addPhoto.tap() }
+        try chooseOne(app)
         XCTAssertTrue(app.buttons["precision-toggle"].waitForExistence(timeout: 20))
         app.buttons["precision-toggle"].tap()
-        XCTAssertFalse(photos.firstMatch.exists)
         scrollTo(app.buttons["zoom-half"], in: app)
         app.buttons["zoom-half"].tap()
         XCTAssertEqual(app.sliders["zoom-slider"].value as? String, "0.50×")
@@ -128,16 +166,28 @@ final class FlowTests: XCTestCase {
         app.buttons["background-black"].tap()
         XCTAssertEqual(app.buttons["background-black"].value as? String, "已选择")
         app.buttons["background-photo"].tap()
-        XCTAssertTrue(app.buttons["source-photo-0"].waitForExistence(timeout: 5))
-        app.buttons["source-photo-0"].tap()
+        try chooseOne(app)
         XCTAssertTrue(app.buttons["background-remove"].waitForExistence(timeout: 5))
         app.buttons["tool-canvas"].tap()
+        app.buttons["canvas-grow"].tap()
+        XCTAssertTrue(app.staticTexts["canvas-dimensions"].label.contains("3960 × 3960"))
+        app.buttons["canvas-shrink"].tap()
+        XCTAssertTrue(app.staticTexts["canvas-dimensions"].label.contains("3564 × 3564"))
+        let edge = app.descendants(matching: .any)["canvas-edge-0"].firstMatch
+        let edgeStart = edge.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        edgeStart.press(forDuration: 0.1, thenDragTo: edgeStart.withOffset(CGVector(dx: -12, dy: 0)))
+        XCTAssertFalse(app.staticTexts["canvas-dimensions"].label.contains("3564 × 3564"))
         replaceNumber(app.textFields["canvas-width"], with: "3200", in: app)
         replaceNumber(app.textFields["canvas-height"], with: "2400", in: app)
         XCTAssertTrue(app.staticTexts["canvas-dimensions"].label.contains("3200 × 2400"))
         app.buttons["inspector-close"].tap()
-        app.buttons["tool-text"].tap()
+        app.buttons["tool-add"].tap()
+        app.buttons["add-text"].tap()
         let input = app.textViews["textContent"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        app.buttons["textCancelButton"].tap()
+        app.buttons["tool-add"].tap()
+        app.buttons["add-text"].tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.tap(); input.typeText("MixPhoto")
         app.buttons["textSaveButton"].tap()
@@ -148,9 +198,47 @@ final class FlowTests: XCTestCase {
         textCenter.press(forDuration: 0.1, thenDragTo: textCenter.withOffset(CGVector(dx: 40, dy: -24)))
         XCTAssertEqual(text.frame.midX, oldTextCenter + 40, accuracy: 5)
         text.tap()
+        app.buttons["text-edit"].tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, "MixPhoto")
         app.buttons["textCancelButton"].tap()
+        app.buttons["tool-add"].tap()
+        app.buttons["add-image"].tap()
+        try chooseOne(app)
+        let image = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'imageLayer-'")).firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 15))
+        let imageSize = image.frame.size
+        let imageHandle = app.descendants(matching: .any)["layer-selection-bottom-right"].firstMatch
+        let imageStart = imageHandle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        imageStart.press(forDuration: 0.1, thenDragTo: imageStart.withOffset(CGVector(dx: -20, dy: -20)))
+        XCTAssertLessThan(image.frame.width, imageSize.width - 5)
+        app.buttons["tool-mask"].tap()
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'layer-row-'")).matching(identifier: image.identifier.replacingOccurrences(of: "imageLayer-", with: "layer-row-"))
+        scrollTo(rows.firstMatch, in: app)
+        let reorder = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reorder' OR label BEGINSWITH '重新排序' OR label BEGINSWITH '重排'"))
+        XCTAssertGreaterThanOrEqual(reorder.count, 2, app.debugDescription)
+        let firstRow = reorder.element(boundBy: 0)
+        let secondRow = reorder.element(boundBy: 1)
+        let from = firstRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.5, thenDragTo: secondRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        let imageRow = app.descendants(matching: .any)[image.identifier.replacingOccurrences(of: "imageLayer-", with: "layer-row-")].firstMatch
+        let textRow = app.descendants(matching: .any)[text.identifier.replacingOccurrences(of: "textLayer-", with: "layer-row-")].firstMatch
+        XCTAssertGreaterThan(imageRow.frame.midY, textRow.frame.midY)
+        app.buttons["inspector-close"].tap()
+        expectation(for: NSPredicate(format: "label == '草稿已保存'"), evaluatedWith: app.staticTexts["draft-status"])
+        waitForExpectations(timeout: 15)
         screenshot(app, "CustomCanvas")
+    }
+
+    @MainActor
+    private func chooseOne(_ app: XCUIApplication) throws {
+        let photos = app.images.matching(identifier: "PXGGridLayout-Info")
+        XCTAssertTrue(photos.element(boundBy: savedCount).waitForExistence(timeout: 60))
+        photos.element(boundBy: savedCount).tap()
+        let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '添加' OR label BEGINSWITH 'Add'")).firstMatch
+        if add.waitForExistence(timeout: 2) { add.tap() }
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: photos.firstMatch)
+        waitForExpectations(timeout: 15)
     }
 
     @MainActor

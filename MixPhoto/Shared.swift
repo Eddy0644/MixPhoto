@@ -30,6 +30,17 @@ struct MaskShape: Codable, Hashable {
     static let rectangle = MaskShape()
     static let rounded = MaskShape(kind: .rounded)
     static let ellipse = MaskShape(kind: .ellipse)
+
+    static let presets: [(name: String, shape: MaskShape)] = [
+        ("矩形", .rectangle), ("圆角", .rounded), ("椭圆", .ellipse),
+        ("三角形", MaskShape(kind: .polygon, points: [[0.5, 0], [1, 1], [0, 1]])),
+        ("菱形", MaskShape(kind: .polygon, points: [[0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5]])),
+        ("五边形", MaskShape(kind: .polygon, points: [[0.5, 0], [1, 0.38], [0.81, 1], [0.19, 1], [0, 0.38]])),
+        ("六边形", MaskShape(kind: .polygon, points: [[0.25, 0], [0.75, 0], [1, 0.5], [0.75, 1], [0.25, 1], [0, 0.5]])),
+        ("星形", MaskShape(kind: .polygon, points: [[0.5, 0], [0.62, 0.35], [0.98, 0.35], [0.69, 0.57],
+                                                       [0.8, 0.94], [0.5, 0.71], [0.2, 0.94], [0.31, 0.57],
+                                                       [0.02, 0.35], [0.38, 0.35]]))
+    ]
 }
 
 struct PhotoInput: Identifiable {
@@ -42,14 +53,14 @@ struct PhotoInput: Identifiable {
     let gps: [String: Any]?
 }
 
-struct PhotoTransform: Equatable {
+struct PhotoTransform: Codable, Equatable {
     var angle: Double = 0 // radians, clockwise in UIKit coordinates
     var zoom: Double = 1 // relative to fit; never recomputed when rotating
     var offset: CGSize = .zero // canvas-axis displacement normalized by mask width/height
     var fit: PhotoFit = .contain
 }
 
-enum PhotoFit: String, CaseIterable { case contain, cover }
+enum PhotoFit: String, CaseIterable, Codable { case contain, cover }
 
 struct CollageCell: Identifiable {
     var id = UUID()
@@ -57,9 +68,24 @@ struct CollageCell: Identifiable {
     var shape: MaskShape = .rectangle
     var photo: PhotoInput?
     var transform = PhotoTransform()
+    var angle: Double = 0 // radians; rotates the mask and its contents around the frame center
+    var border = MaskBorder()
 }
 
-struct CanvasColor: Equatable {
+struct MaskBorder: Codable, Equatable {
+    var width: CGFloat = 0 // native canvas pixels, inside the mask
+    var color = CanvasColor()
+}
+
+struct CollageImageLayer: Identifiable {
+    var id = UUID()
+    var photo: PhotoInput
+    var center = CGPoint(x: 0.5, y: 0.5) // normalized canvas coordinates
+    var size: CGSize // native canvas pixels
+    var angle: Double = 0 // radians
+}
+
+struct CanvasColor: Codable, Equatable {
     var red: Double = 1
     var green: Double = 1
     var blue: Double = 1
@@ -82,6 +108,7 @@ struct CanvasBackground {
 }
 
 struct CollageDraft {
+    var id = UUID()
     var title: String
     var canvasSize: CGSize
     var cells: [CollageCell]
@@ -89,16 +116,46 @@ struct CollageDraft {
     var targetCount: Int
     var gap: CGFloat = 0 // native canvas pixels
     var background = CanvasBackground()
-    var textLayers: [CollageTextLayer] = [] // back to front, above all photos
+    var textLayers: [CollageTextLayer] = []
+    var imageLayers: [CollageImageLayer] = []
+    var layerOrder: [UUID] = [] // bottom to top; the background is always below these layers
     var ratio: Double { canvasSize.width / canvasSize.height }
-    var metadataPhotos: [PhotoInput] {
-        var result = photos
-        if let photo = background.photo, !result.contains(where: { $0.id == photo.id }) { result.append(photo) }
+
+    var orderedLayerIDs: [UUID] {
+        var remaining = Set<UUID>()
+        remaining.reserveCapacity(cells.count + imageLayers.count + textLayers.count)
+        for cell in cells { remaining.insert(cell.id) }
+        for image in imageLayers { remaining.insert(image.id) }
+        for text in textLayers { remaining.insert(text.id) }
+        var result: [UUID] = []
+        result.reserveCapacity(remaining.count)
+        func append(_ id: UUID) {
+            if remaining.remove(id) != nil { result.append(id) }
+        }
+        for id in layerOrder { append(id) }
+        for cell in cells { append(cell.id) }
+        for image in imageLayers { append(image.id) }
+        for text in textLayers { append(text.id) }
         return result
     }
-    var usedPhotos: [PhotoInput] {
+
+    var metadataPhotos: [PhotoInput] { distinctPhotos(includingImports: true) }
+    var usedPhotos: [PhotoInput] { distinctPhotos(includingImports: false) }
+
+    private func distinctPhotos(includingImports: Bool) -> [PhotoInput] {
         var seen = Set<UUID>()
-        return (cells.compactMap(\.photo) + [background.photo].compactMap { $0 }).filter { seen.insert($0.id).inserted }
+        var result: [PhotoInput] = []
+        func append(_ photo: PhotoInput?) {
+            if let photo, seen.insert(photo.id).inserted { result.append(photo) }
+        }
+        if includingImports {
+            for photo in photos { append(photo) }
+            append(background.photo)
+        }
+        for cell in cells { append(cell.photo) }
+        if !includingImports { append(background.photo) }
+        for image in imageLayers { append(image.photo) }
+        return result
     }
 }
 
@@ -126,7 +183,7 @@ enum Preferences {
     static let askMetadata = "askMetadata"
 }
 
-enum CollageTextStyle: String, CaseIterable, Identifiable {
+enum CollageTextStyle: String, CaseIterable, Codable, Identifiable {
     case standard = "默认", rounded = "圆体", serif = "衬线", monospaced = "等宽"
     var id: String { rawValue }
 
@@ -140,7 +197,7 @@ enum CollageTextStyle: String, CaseIterable, Identifiable {
     }
 }
 
-struct CollageTextLayer: Identifiable, Equatable {
+struct CollageTextLayer: Identifiable, Codable, Equatable {
     var id = UUID()
     var text = ""
     var center = CGPoint(x: 0.5, y: 0.5) // normalized canvas coordinates
@@ -148,6 +205,9 @@ struct CollageTextLayer: Identifiable, Equatable {
     var style: CollageTextStyle = .standard
     var isBold = false
     var color = CanvasColor(red: 0, green: 0, blue: 0)
+    var angle: Double = 0 // radians
+    var scale: CGFloat = 1 // relative to the intrinsic native text size
+    var wrapWidth: CGFloat? = nil // native pixels; pinned before the first canvas-width change
 
     mutating func move(from origin: CGPoint, translation: CGSize, displayedCanvas: CGSize) {
         guard displayedCanvas.width > 0, displayedCanvas.height > 0 else { return }
@@ -157,7 +217,7 @@ struct CollageTextLayer: Identifiable, Equatable {
     }
 }
 
-/// UIKit text layout is shared by the live overlay and the JPEG renderer, including wrapping.
+/// UIKit text layout is shared by the canvas and the JPEG renderer, including wrapping.
 enum CollageTextRenderer {
     struct Layout {
         let text: NSAttributedString
@@ -183,10 +243,14 @@ enum CollageTextRenderer {
         ])
     }
 
+    static func wrappingWidth(of layer: CollageTextLayer, canvasSize: CGSize) -> CGFloat {
+        max(1, layer.wrapWidth ?? canvasSize.width * 0.9)
+    }
+
     static func layout(of layer: CollageTextLayer, canvasSize: CGSize) -> Layout {
         let text = attributedText(layer)
         let bounds = text.boundingRect(
-            with: CGSize(width: max(1, canvasSize.width * 0.9), height: .greatestFiniteMagnitude),
+            with: CGSize(width: wrappingWidth(of: layer, canvasSize: canvasSize), height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         return Layout(text: text, size: CGSize(width: max(1, ceil(bounds.width)), height: max(1, ceil(bounds.height))))
     }
@@ -195,32 +259,31 @@ enum CollageTextRenderer {
         layout(of: layer, canvasSize: canvasSize).size
     }
 
+    /// Unrotated frame at the user-selected scale, in native canvas pixels.
     static func frame(of layer: CollageTextLayer, canvasSize: CGSize) -> CGRect {
-        let size = size(of: layer, canvasSize: canvasSize)
-        return CGRect(x: layer.center.x * canvasSize.width - size.width / 2,
-                      y: layer.center.y * canvasSize.height - size.height / 2,
-                      width: size.width, height: size.height)
+        let intrinsic = size(of: layer, canvasSize: canvasSize)
+        let width = intrinsic.width * layer.scale, height = intrinsic.height * layer.scale
+        return CGRect(x: layer.center.x * canvasSize.width - width / 2,
+                      y: layer.center.y * canvasSize.height - height / 2,
+                      width: width, height: height)
     }
 
-    /// The context must have a top-left origin, like the editor and UIKit drawing contexts.
-    static func draw(_ layers: [CollageTextLayer], canvasSize: CGSize, outputSize: CGSize,
-                     context: CGContext) {
+    /// The context must have a top-left origin and use native canvas units.
+    static func draw(_ layer: CollageTextLayer, canvasSize: CGSize, context: CGContext) {
+        guard !layer.text.isEmpty else { return }
+        let layout = layout(of: layer, canvasSize: canvasSize)
         context.saveGState()
         defer { context.restoreGState() }
-        context.clip(to: CGRect(origin: .zero, size: outputSize))
-        context.scaleBy(x: outputSize.width / canvasSize.width, y: outputSize.height / canvasSize.height)
-        for layer in layers {
-            context.saveGState()
-            let layout = layout(of: layer, canvasSize: canvasSize)
-            context.translateBy(x: layer.center.x * canvasSize.width - layout.size.width / 2,
-                                y: layer.center.y * canvasSize.height - layout.size.height / 2)
-            layout.draw(context: context)
-            context.restoreGState()
-        }
+        context.translateBy(x: layer.center.x * canvasSize.width, y: layer.center.y * canvasSize.height)
+        context.rotate(by: layer.angle)
+        context.scaleBy(x: layer.scale, y: layer.scale)
+        context.translateBy(x: -layout.size.width / 2, y: -layout.size.height / 2)
+        layout.draw(context: context)
     }
 }
 
-private struct CollageTextGlyphs: UIViewRepresentable {
+/// Drawing only. The caller sizes, rotates and positions the unrotated glyph view.
+struct CollageTextGlyphs: UIViewRepresentable {
     var layer: CollageTextLayer
     var canvasSize: CGSize
 
@@ -234,18 +297,27 @@ private struct CollageTextGlyphs: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: GlyphView, context: Context) {
-        uiView.textLayer = layer
-        uiView.canvasSize = canvasSize
-        uiView.setNeedsDisplay()
+        uiView.update(layer: layer, canvasSize: canvasSize)
     }
 
     final class GlyphView: UIView {
-        var textLayer = CollageTextLayer()
-        var canvasSize = CGSize(width: 1, height: 1)
+        private var layerContent = CollageTextLayer()
+        private var wrapWidth: CGFloat = 0
+        private var layout: CollageTextRenderer.Layout?
+
+        func update(layer: CollageTextLayer, canvasSize: CGSize) {
+            let width = CollageTextRenderer.wrappingWidth(of: layer, canvasSize: canvasSize)
+            guard layer.text != layerContent.text || layer.fontSize != layerContent.fontSize
+                    || layer.style != layerContent.style || layer.isBold != layerContent.isBold
+                    || layer.color != layerContent.color || width != wrapWidth else { return }
+            layerContent = layer
+            wrapWidth = width
+            layout = layer.text.isEmpty ? nil : CollageTextRenderer.layout(of: layer, canvasSize: canvasSize)
+            setNeedsDisplay()
+        }
 
         override func draw(_ rect: CGRect) {
-            guard let context = UIGraphicsGetCurrentContext() else { return }
-            let layout = CollageTextRenderer.layout(of: textLayer, canvasSize: canvasSize)
+            guard let context = UIGraphicsGetCurrentContext(), let layout else { return }
             context.saveGState()
             defer { context.restoreGState() }
             context.scaleBy(x: bounds.width / layout.size.width, y: bounds.height / layout.size.height)
@@ -254,86 +326,55 @@ private struct CollageTextGlyphs: UIViewRepresentable {
     }
 }
 
-/// Place exactly over the displayed canvas. Only each text's bounds accept taps and drags.
-struct CollageTextOverlay: View {
-    @Binding var layers: [CollageTextLayer]
-    var canvasSize: CGSize
-    var onEdit: (CollageTextLayer) -> Void
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .topLeading) {
-                ForEach($layers) { $layer in
-                    CollageTextItem(layer: $layer, canvasSize: canvasSize,
-                                    displayedCanvas: proxy.size, onEdit: onEdit)
-                }
-            }
-            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
-            .clipped()
-        }
-    }
-}
-
-private struct CollageTextItem: View {
-    @Binding var layer: CollageTextLayer
-    var canvasSize: CGSize
-    var displayedCanvas: CGSize
-    var onEdit: (CollageTextLayer) -> Void
-    @State private var dragOrigin: CGPoint?
-
-    var body: some View {
-        let nativeFrame = CollageTextRenderer.frame(of: layer, canvasSize: canvasSize)
-        let scaleX = displayedCanvas.width / canvasSize.width
-        let scaleY = displayedCanvas.height / canvasSize.height
-        CollageTextGlyphs(layer: layer, canvasSize: canvasSize)
-            .frame(width: nativeFrame.width * scaleX, height: nativeFrame.height * scaleY)
-            .contentShape(Rectangle())
-            .onTapGesture { onEdit(layer) }
-            .gesture(DragGesture(minimumDistance: 3)
-                .onChanged { value in
-                    if dragOrigin == nil { dragOrigin = layer.center }
-                    layer.move(from: dragOrigin ?? layer.center, translation: value.translation,
-                               displayedCanvas: displayedCanvas)
-                }
-                .onEnded { _ in dragOrigin = nil })
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("文字：\(layer.text)")
-            .accessibilityHint("轻点编辑，拖动移动")
-            .accessibilityIdentifier("textLayer-\(layer.id.uuidString)")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { onEdit(layer) }
-            .position(x: layer.center.x * displayedCanvas.width, y: layer.center.y * displayedCanvas.height)
-    }
-}
-
 /// Edit a value copy; cancellation leaves the draft untouched. The caller inserts or replaces by ID.
 struct CollageTextComposer: View {
     @Environment(\.dismiss) private var dismiss
-    @State var layer: CollageTextLayer
-    var canvasSize: CGSize
-    var onSave: (CollageTextLayer) -> Void
-    var onDelete: (UUID) -> Void
+    @State private var layer: CollageTextLayer
+    private let sizeRange: ClosedRange<CGFloat>
+    private let onSave: (CollageTextLayer) -> Void
+    private let onDelete: (UUID) -> Void
 
-    private var sizeRange: ClosedRange<CGFloat> {
-        max(1, canvasSize.width * 0.01)...max(2, canvasSize.width * 0.35)
+    init(layer: CollageTextLayer, canvasSize: CGSize, onSave: @escaping (CollageTextLayer) -> Void,
+         onDelete: @escaping (UUID) -> Void) {
+        _layer = State(initialValue: layer)
+        self.onSave = onSave
+        self.onDelete = onDelete
+        // Resizing the canvas never changes an existing text layer's native font size.
+        let lower = min(layer.fontSize, max(1, canvasSize.width * 0.01))
+        let upper = max(layer.fontSize, max(2, canvasSize.width * 0.35))
+        sizeRange = lower...upper
+    }
+
+    private var previewDesign: Font.Design {
+        switch layer.style {
+        case .standard: return .default
+        case .rounded: return .rounded
+        case .serif: return .serif
+        case .monospaced: return .monospaced
+        }
     }
 
     var body: some View {
         NavigationView {
-            Form {
-                Section("文字内容") {
-                    TextEditor(text: $layer.text)
-                        .frame(minHeight: 120)
-                        .accessibilityLabel("文字内容")
-                        .accessibilityIdentifier("textContent")
-                }
-                Section("样式") {
-                    Picker("字体", selection: $layer.style) {
-                        ForEach(CollageTextStyle.allCases) { style in
-                            Text(style.rawValue).tag(style)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("文字内容").font(.headline)
+                    CollageTextInput(text: $layer.text)
+                        .frame(height: 128)
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.25))
+                            .allowsHitTesting(false))
+
+                    Divider()
+                    Text("样式").font(.headline)
+                    HStack {
+                        Text("字体")
+                        Spacer()
+                        Picker("字体", selection: $layer.style) {
+                            ForEach(CollageTextStyle.allCases) { style in Text(style.rawValue).tag(style) }
                         }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("textFontPicker")
                     }
-                    .accessibilityIdentifier("textFontPicker")
                     Toggle("粗体", isOn: $layer.isBold)
                         .accessibilityIdentifier("textBoldToggle")
                     ColorPicker("颜色", selection: Binding(get: { layer.color.color }, set: {
@@ -341,32 +382,34 @@ struct CollageTextComposer: View {
                     }), supportsOpacity: false)
                     .accessibilityIdentifier("textColorPicker")
                     VStack(alignment: .leading) {
-                        Text("字号：\(Int(layer.fontSize.rounded())) 像素")
+                        Text("字号：\(Double(layer.fontSize), specifier: "%.0f") 像素")
                         Slider(value: $layer.fontSize, in: sizeRange)
                             .accessibilityLabel("文字字号")
                             .accessibilityIdentifier("textSizeSlider")
                     }
-                }
-                Section("效果预览") {
-                    GeometryReader { proxy in
-                        let size = CollageTextRenderer.size(of: layer, canvasSize: canvasSize)
-                        let scale = min(proxy.size.width / max(1, size.width),
-                                        proxy.size.height / max(1, size.height), 1)
-                        CollageTextGlyphs(layer: layer, canvasSize: canvasSize)
-                            .frame(width: size.width * scale, height: size.height * scale)
-                            .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-                    }
-                    .frame(height: 140)
-                    .background(Color.white)
-                    .clipped()
-                }
-                Section {
+
+                    Divider()
+                    Text("样式预览").font(.headline)
+                    // Sample only the typography; native canvas sizes belong to the canvas renderer.
+                    Text(String(layer.text.prefix(120)))
+                        .font(.system(size: 22, weight: layer.isBold ? .bold : .regular, design: previewDesign))
+                        .foregroundColor(layer.color.color)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 104)
+                        .background(Color.white)
+                        .clipped()
+                        .accessibilityHidden(true)
+
                     Button(role: .destructive) {
                         onDelete(layer.id)
                         dismiss()
                     } label: { Label("删除文字", systemImage: "trash") }
                     .accessibilityIdentifier("textDeleteButton")
                 }
+                .padding()
             }
             .navigationTitle("编辑文字")
             .navigationBarTitleDisplayMode(.inline)
@@ -386,5 +429,44 @@ struct CollageTextComposer: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+}
+
+/// Fixed-height, scrolling input; setting a new font or preview size never relays out the editor.
+private struct CollageTextInput: UIViewRepresentable {
+    @Binding var text: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.backgroundColor = .clear
+        view.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
+        view.isScrollEnabled = true
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.accessibilityLabel = "文字内容"
+        view.accessibilityIdentifier = "textContent"
+        view.text = text
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.text = $text
+        // Never replace marked input, or reset the caret on our own binding update.
+        if view.markedTextRange == nil, view.text != text { view.text = text }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var text: Binding<String>
+
+        init(text: Binding<String>) { self.text = text }
+
+        func textViewDidChange(_ textView: UITextView) {
+            let value = textView.text ?? ""
+            if text.wrappedValue != value { text.wrappedValue = value }
+        }
     }
 }

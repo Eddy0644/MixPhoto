@@ -11,6 +11,8 @@ struct CatalogView: View {
     @State private var showEditor = false
     @State private var showImports = false
     @State private var showSettings = false
+    @State private var showDrafts = false
+    @State private var pendingDraft: CollageDraft?
     @State private var pendingSelection: (CollageTemplate, [PHPickerResult])?
     @State private var error: String?
 
@@ -72,7 +74,11 @@ struct CatalogView: View {
                     }
                         .accessibilityIdentifier("catalog-import")
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button { showDrafts = true } label: {
+                        Label("草稿", systemImage: "doc.on.doc")
+                    }
+                        .accessibilityIdentifier("drafts-open")
                     Button { showSettings = true } label: {
                         Label("设置", systemImage: "gearshape")
                     }
@@ -88,6 +94,12 @@ struct CatalogView: View {
             }
             .sheet(isPresented: $showImports) { TemplateImportView(store: store) }
             .sheet(isPresented: $showSettings) { MixPhotoSettingsView() }
+            .sheet(isPresented: $showDrafts, onDismiss: openPendingDraft) {
+                DraftLibraryView { restored in
+                    pendingDraft = restored
+                    showDrafts = false
+                }
+            }
             .background {
                 NavigationLink(isActive: $showEditor) {
                     if let draft { EditorView(draft: draft) }
@@ -125,6 +137,13 @@ struct CatalogView: View {
         .onDisappear { selectionLoader.cancel() }
     }
 
+    private func openPendingDraft() {
+        guard let restored = pendingDraft else { return }
+        pendingDraft = nil
+        draft = restored
+        showEditor = true
+    }
+
     private func loadPendingSelection() {
         guard let (template, results) = pendingSelection else { return }
         pendingSelection = nil
@@ -137,6 +156,104 @@ struct CatalogView: View {
             case .failure(let failure):
                 error = failure.localizedDescription
             }
+        }
+    }
+}
+
+private struct DraftLibraryView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var summaries: [DraftSummary]?
+    @State private var listError: String?
+    @State private var operation: String?
+    @State private var operationError: String?
+    @State private var deletion: DraftSummary?
+    let onOpen: (CollageDraft) -> Void
+
+    var body: some View {
+        NavigationView {
+            Group {
+                if let operation {
+                    ProgressView(operation)
+                } else if let listError {
+                    Text("无法读取草稿列表：\(listError)")
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding()
+                } else if let summaries {
+                    if summaries.isEmpty {
+                        Text("尚无已保存的草稿").foregroundStyle(.secondary)
+                            .accessibilityIdentifier("drafts-empty")
+                    } else {
+                        List(summaries) { summary in
+                            Button {
+                                perform("正在打开草稿…", failure: "无法打开草稿") {
+                                    onOpen(try await DraftStore.shared.load(summary.id))
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(summary.title).font(.headline)
+                                    Text(summary.updatedAt, format: .dateTime.year().month().day().hour().minute())
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .accessibilityIdentifier("draft-row-\(summary.id.uuidString)")
+                            .swipeActions(allowsFullSwipe: false) {
+                                Button { deletion = summary } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                                .tint(.red)
+                            }
+                            .accessibilityAction(named: Text("删除草稿")) { deletion = summary }
+                        }
+                    }
+                } else {
+                    ProgressView("正在读取草稿…")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("草稿")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .disabled(operation != nil)
+                        .accessibilityIdentifier("drafts-done")
+                }
+            }
+            .alert("删除草稿？", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
+                   presenting: deletion) { summary in
+                Button("删除", role: .destructive) {
+                    perform("正在删除草稿…", failure: "无法删除草稿") {
+                        try await DraftStore.shared.delete(summary.id)
+                        summaries?.removeAll { $0.id == summary.id }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: { summary in
+                Text("“\(summary.title)”的草稿将从本机删除，不会删除相册中的照片。")
+            }
+            .alert("草稿操作失败", isPresented: Binding(get: { operationError != nil }, set: { if !$0 { operationError = nil } })) {
+                Button("好", role: .cancel) { operationError = nil }
+            } message: { Text(operationError ?? "") }
+        }
+        .navigationViewStyle(.stack)
+        .interactiveDismissDisabled(operation != nil)
+        .task {
+            do {
+                let saved = try await DraftStore.shared.list()
+                if !Task.isCancelled { summaries = saved }
+            } catch {
+                if !Task.isCancelled { listError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func perform(_ message: String, failure: String, action: @escaping @MainActor () async throws -> Void) {
+        guard operation == nil else { return }
+        operation = message
+        Task { @MainActor in
+            defer { operation = nil }
+            do { try await action() }
+            catch { operationError = "\(failure)：\(error.localizedDescription)" }
         }
     }
 }
@@ -170,6 +287,7 @@ private struct MixPhotoSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Preferences.askDelete) private var askDelete = true
     @AppStorage(Preferences.askMetadata) private var askMetadata = true
+    @AppStorage(Preferences.autoSaveDraft) private var autoSaveDraft = false
 
     var body: some View {
         NavigationView {
@@ -185,6 +303,12 @@ private struct MixPhotoSettingsView: View {
                         .accessibilityIdentifier("settings-ask-metadata")
                 } footer: {
                     Text("关闭代表不写入照片信息。开启后仍默认不写；只有明确选择某一张源图的拍摄时间或位置才会写入。不会申请定位权限。")
+                }
+                Section {
+                    Toggle("自动保存草稿", isOn: $autoSaveDraft)
+                        .accessibilityIdentifier("settings-autosave-draft")
+                } footer: {
+                    Text("默认关闭，可以在编辑器中手动保存。开启后会把编辑和所需原图保存到本机，可从首页的草稿列表继续编辑。")
                 }
                 Section("隐私") {
                     Text("选照片使用系统选择器。模板订阅只下载布局 JSON，不上传照片，不使用 Cookie；保存与删除分别请求相册权限。")

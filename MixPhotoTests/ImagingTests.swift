@@ -96,8 +96,8 @@ final class ImagingTests: XCTestCase {
         let directory = try fixtureDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let red = try fixture(directory: directory, name: "red", solid: .red)
-        let triangle = MaskShape(kind: .polygon, points: [[0.5, 0], [1, 1], [0, 1]])
-        for shape in [MaskShape.rectangle, .rounded, .ellipse, triangle] {
+        XCTAssertEqual(MaskShape.presets.compactMap { $0.shape.points?.count }, [3, 4, 5, 6, 10])
+        for (_, shape) in MaskShape.presets {
             let cell = CollageCell(rect: CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8),
                                    shape: shape, photo: red, transform: PhotoTransform(fit: .cover))
             var draft = CollageDraft(title: "形状", canvasSize: CGSize(width: 320, height: 320),
@@ -140,6 +140,63 @@ final class ImagingTests: XCTestCase {
             assertPixel(image, x: 0.8, y: 0.8, equals: .red)
             assertPixel(image, x: 0.9, y: 0.8, equals: .blue)
         }
+    }
+
+    func testRotatedMaskClipsPhotoAndStrokesInsideItsRotatedEdge() async throws {
+        let directory = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let red = try fixture(directory: directory, name: "red", solid: .red)
+        let cell = CollageCell(rect: CGRect(x: 0.2, y: 0.25, width: 0.6, height: 0.3), photo: red,
+                               transform: PhotoTransform(fit: .cover), angle: .pi / 2,
+                               border: MaskBorder(width: 20, color: CanvasColor(red: 0, green: 1, blue: 0)))
+        var draft = CollageDraft(title: "旋转蒙版", canvasSize: CGSize(width: 320, height: 320),
+                                 cells: [cell], photos: [red], targetCount: 1)
+        draft.background.color = CanvasColor(red: 0, green: 1, blue: 1)
+        let result = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: result.directory) }
+        for candidate in result.candidates {
+            let image = try decode(candidate.url)
+            assertPixel(image, x: 0.5, y: 0.4, equals: .red)
+            assertPixel(image, x: 0.38, y: 0.4, equals: .green)
+            assertPixel(image, x: 0.5, y: 0.135, equals: .green)
+            assertPixel(image, x: 0.32, y: 0.4, equals: .cyan)
+        }
+
+        draft.cells[0].photo = nil
+        let empty = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: empty.directory) }
+        let image = try decode(empty.candidates[1].url)
+        assertPixel(image, x: 0.5, y: 0.4, equals: .cyan)
+        assertPixel(image, x: 0.38, y: 0.4, equals: .green)
+    }
+
+    func testRotatedMaskOutsideItsUnrotatedFrameKeepsPhotoOnCanvas() async throws {
+        let directory = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let red = try fixture(directory: directory, name: "red", solid: .red)
+        let canvas = CGSize(width: 400, height: 200)
+        let requested = CGRect(x: 0.35, y: -0.4, width: 0.6, height: 0.3)
+        let angle = Double.pi / 2
+        let rect = CollageGeometry.boundedMaskRect(requested, shape: .rectangle, canvas: canvas, angle: angle)
+        XCTAssertEqual(rect, requested)
+        var cell = CollageCell(rect: rect, photo: red, angle: angle)
+        let frame = CollageGeometry.frame(cell: cell, canvas: canvas, gap: 0)
+        let canvasRect = CGRect(origin: .zero, size: canvas)
+        XCTAssertFalse(frame.intersects(canvasRect))
+        cell.transform = CollageGeometry.boundedTransform(
+            PhotoTransform(angle: .pi / 5, zoom: 0.25, offset: CGSize(width: -8, height: 8)),
+            source: red.pixelSize, cell: frame.size,
+            visibleRect: canvasRect.offsetBy(dx: -frame.minX, dy: -frame.minY), maskAngle: angle)
+        XCTAssertGreaterThan(cell.transform.offset.width, 0.1)
+
+        let draft = CollageDraft(title: "部分可见", canvasSize: canvas, cells: [cell], photos: [], targetCount: 1)
+        let result = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: result.directory) }
+        let image = try decode(result.candidates[2].url)
+        let redPixelCount = stride(from: 0, to: image.bytes.count, by: 4).reduce(into: 0) { count, index in
+            if image.bytes[index] > 180, image.bytes[index + 1] < 75, image.bytes[index + 2] < 75 { count += 1 }
+        }
+        XCTAssertGreaterThan(redPixelCount, 15)
     }
 
     func testBackgroundPhotoEmptyMasksAndOverlappingDrawOrder() async throws {
@@ -189,6 +246,63 @@ final class ImagingTests: XCTestCase {
         assertPixel(try decode(blank.candidates[1].url), x: 0.5, y: 0.5, equals: .yellow)
     }
 
+    func testUnifiedLayerOrderChangesWhichKindAppearsOnTopInEveryJPEG() async throws {
+        let directory = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let quarters = try fixture(directory: directory, name: "free-photo")
+        let blue = try fixture(directory: directory, name: "masked-photo", solid: .blue)
+        let unused = try fixture(directory: directory, name: "unused", solid: .green)
+        let cell = CollageCell(rect: CGRect(x: 0.15, y: 0.1, width: 0.7, height: 0.8), photo: blue,
+                               transform: PhotoTransform(fit: .cover))
+        let image = CollageImageLayer(photo: quarters, size: CGSize(width: 180, height: 80), angle: .pi / 2)
+        let text = CollageTextLayer(text: "MMMMM", fontSize: 26, isBold: true, angle: .pi / 2, scale: 1.7)
+        let canvas = CGSize(width: 320, height: 320)
+        var draft = CollageDraft(title: "三种图层", canvasSize: canvas, cells: [cell], photos: [unused, unused],
+                                 targetCount: 1, textLayers: [text], imageLayers: [image])
+        XCTAssertEqual(draft.orderedLayerIDs, [cell.id, image.id, text.id])
+        XCTAssertEqual(draft.usedPhotos.map(\.id), [blue.id, quarters.id])
+        XCTAssertEqual(draft.metadataPhotos.map(\.id), [unused.id, blue.id, quarters.id])
+
+        // Ignore stale/duplicate IDs and append omitted layers; the cell ends up topmost.
+        draft.layerOrder = [UUID(), text.id, image.id, text.id, image.id]
+        XCTAssertEqual(draft.orderedLayerIDs, [text.id, image.id, cell.id])
+        let maskOnTop = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: maskOnTop.directory) }
+        for candidate in maskOnTop.candidates {
+            let pixels = try decode(candidate.url)
+            assertPixel(pixels, x: 0.5, y: 0.28, equals: .blue)
+            XCTAssertNil(darkBounds(in: pixels))
+        }
+
+        draft.layerOrder = [text.id, cell.id, image.id]
+        let imageOnTop = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: imageOnTop.directory) }
+        for candidate in imageOnTop.candidates {
+            let pixels = try decode(candidate.url)
+            assertPixel(pixels, x: 0.56, y: 0.28, equals: .red)
+            assertPixel(pixels, x: 0.44, y: 0.72, equals: .yellow)
+            assertPixel(pixels, x: 0.72, y: 0.5, equals: .blue)
+            XCTAssertNil(darkBounds(in: pixels))
+        }
+
+        draft.layerOrder = [cell.id, image.id, text.id]
+        let textOnTop = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: textOnTop.directory) }
+        let intrinsic = CollageTextRenderer.size(of: text, canvasSize: canvas)
+        let frame = CollageTextRenderer.frame(of: text, canvasSize: canvas)
+        XCTAssertEqual(frame.width, intrinsic.width * 1.7, accuracy: 0.001)
+        XCTAssertEqual(frame.height, intrinsic.height * 1.7, accuracy: 0.001)
+        for candidate in textOnTop.candidates {
+            let bounds = try XCTUnwrap(darkBounds(in: decode(candidate.url)))
+            // Five wide glyphs are now a tall, enlarged band centered in the canvas.
+            XCTAssertGreaterThan(bounds.height, bounds.width * 3)
+            XCTAssertGreaterThan(bounds.height, intrinsic.width * 1.25)
+            XCTAssertLessThanOrEqual(bounds.height, frame.width + 2) // allow JPEG ringing at the edge
+            XCTAssertEqual(bounds.midX, canvas.width / 2, accuracy: 12)
+            XCTAssertEqual(bounds.midY, canvas.height / 2, accuracy: 5)
+        }
+    }
+
     func testAllCandidatesHaveActualBytesAndIndependentWhitelistedMetadataSources() async throws {
         let directory = try fixtureDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -197,12 +311,15 @@ final class ImagingTests: XCTestCase {
                                 captureDate: "2024:06:07 08:09:10", latitude: 42.1, longitude: 13.4)
         let background = try fixture(directory: directory, name: "background", solid: .yellow,
                                      captureDate: "2023:01:02 03:04:05", latitude: 10.2, longitude: 20.3)
+        let free = try fixture(directory: directory, name: "free", solid: .green,
+                               captureDate: "2022:03:04 05:06:07", latitude: 32.6, longitude: 12.4)
         let missing = try fixture(directory: directory, name: "missing", solid: .blue,
                                   captureDate: nil, includeGPS: false)
         var draft = makeDraft([source, other])
         draft.cells[1].photo = nil // An unused imported source must still be selectable for metadata.
         draft.photos.append(missing)
         draft.background.photo = background
+        draft.imageLayers = [CollageImageLayer(photo: free, size: CGSize(width: 80, height: 50))]
         let cases: [(choice: MetadataChoice, date: String?, latitude: Double?, longitude: Double?)] = [
             (MetadataChoice(), nil, nil, nil),
             (MetadataChoice(dateSourceID: source.id), "2025:02:03 04:05:06", nil, nil),
@@ -210,6 +327,7 @@ final class ImagingTests: XCTestCase {
             (MetadataChoice(dateSourceID: source.id, gpsSourceID: other.id), "2025:02:03 04:05:06", 42.1, 13.4),
             (MetadataChoice(dateSourceID: other.id, gpsSourceID: source.id), "2024:06:07 08:09:10", 31.2, 121.5),
             (MetadataChoice(dateSourceID: background.id, gpsSourceID: background.id), "2023:01:02 03:04:05", 10.2, 20.3),
+            (MetadataChoice(dateSourceID: free.id, gpsSourceID: free.id), "2022:03:04 05:06:07", 32.6, 12.4),
             (MetadataChoice(dateSourceID: missing.id, gpsSourceID: missing.id), nil, nil, nil)
         ]
         for item in cases {
@@ -303,8 +421,14 @@ final class ImagingTests: XCTestCase {
         let preview = UIGraphicsImageRenderer(size: draft.canvasSize, format: format).image { renderer in
             UIColor.white.setFill()
             renderer.fill(CGRect(origin: .zero, size: draft.canvasSize))
-            CollageTextRenderer.draw(draft.textLayers, canvasSize: draft.canvasSize,
-                                     outputSize: draft.canvasSize, context: renderer.cgContext)
+            for layer in draft.textLayers {
+                let frame = CollageTextRenderer.frame(of: layer, canvasSize: draft.canvasSize)
+                let context = renderer.cgContext
+                context.saveGState()
+                context.translateBy(x: frame.minX, y: frame.minY)
+                CollageTextRenderer.layout(of: layer, canvasSize: draft.canvasSize).draw(context: context)
+                context.restoreGState()
+            }
         }
         let previewImage = try XCTUnwrap(preview.cgImage)
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
@@ -368,11 +492,19 @@ final class ImagingTests: XCTestCase {
         let size = CollageTextRenderer.size(of: layer, canvasSize: canvas)
         XCTAssertLessThanOrEqual(size.width, ceil(canvas.width * 0.9))
         XCTAssertGreaterThan(size.height, layer.fontSize * 2)
+        var pinned = layer
+        pinned.wrapWidth = CollageTextRenderer.wrappingWidth(of: layer, canvasSize: canvas)
+        let extended = CGSize(width: 1_000, height: canvas.height)
+        XCTAssertEqual(CollageTextRenderer.size(of: pinned, canvasSize: extended), size)
+        XCTAssertLessThan(CollageTextRenderer.size(of: layer, canvasSize: extended).height, size.height)
         let frame = CollageTextRenderer.frame(of: layer, canvasSize: canvas)
         XCTAssertEqual(frame.midX, 120, accuracy: 0.001)
         XCTAssertEqual(frame.midY, 200, accuracy: 0.001)
         var draft = CollageDraft(title: "无效文字", canvasSize: canvas, cells: [], photos: [], targetCount: 0)
         draft.textLayers = [layer]
+        draft.textLayers[0].scale = 0
+        XCTAssertThrowsError(try CollageExporter.dimensions(for: draft))
+        draft.textLayers[0].scale = 1
         draft.textLayers[0].fontSize = .nan
         XCTAssertThrowsError(try CollageExporter.dimensions(for: draft))
     }
@@ -460,6 +592,21 @@ final class ImagingTests: XCTestCase {
         return RGB(r: Double(image.bytes[index]) / 255,
                    g: Double(image.bytes[index + 1]) / 255,
                    b: Double(image.bytes[index + 2]) / 255)
+    }
+
+    private func darkBounds(in image: Pixels) -> CGRect? {
+        var left = image.width, right = -1, top = image.height, bottom = -1
+        // Only the center is under test; exclude JPEG ringing at the mask's outer edge.
+        for y in (image.height / 6)..<(image.height * 5 / 6) {
+            for x in (image.width / 4)..<(image.width * 3 / 4) {
+                let index = (y * image.width + x) * 4
+                guard image.bytes[index] < 55, image.bytes[index + 1] < 55, image.bytes[index + 2] < 55 else { continue }
+                left = min(left, x); right = max(right, x)
+                top = min(top, y); bottom = max(bottom, y)
+            }
+        }
+        guard right >= left, bottom >= top else { return nil }
+        return CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
     }
 
     private func assertPixel(_ image: Pixels, x: Double, y: Double, equals expected: RGB,
