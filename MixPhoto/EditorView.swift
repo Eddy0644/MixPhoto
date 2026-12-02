@@ -498,8 +498,9 @@ struct EditorView: View {
     }
 
     private func rotated(_ offset: CGSize, by angle: Double) -> CGSize {
-        CGSize(width: cos(angle) * offset.width - sin(angle) * offset.height,
-               height: sin(angle) * offset.width + cos(angle) * offset.height)
+        let cosine = CGFloat(cos(angle)), sine = CGFloat(sin(angle))
+        return CGSize(width: cosine * offset.width - sine * offset.height,
+                      height: sine * offset.width + cosine * offset.height)
     }
 
     private func normalizedAngle(_ angle: Double) -> Double { atan2(sin(angle), cos(angle)) }
