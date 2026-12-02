@@ -599,6 +599,7 @@ struct EditorView: View {
                                 Spacer()
                                 Image(systemName: "arrow.turn.down.right")
                             }
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("使用照片 \(index + 1)")
