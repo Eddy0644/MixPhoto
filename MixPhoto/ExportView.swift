@@ -123,11 +123,13 @@ private final class ExportModel: ObservableObject {
 
 struct ExportView: View {
     let draft: CollageDraft
+    @Binding var metadata: MetadataChoice
+    @Environment(\.presentationMode) private var presentationMode
     @StateObject private var model = ExportModel()
     @AppStorage(Preferences.askDelete) private var askDelete = true
     @AppStorage(Preferences.askMetadata) private var askMetadata = true
-    @State private var metadata = MetadataChoice()
     @State private var showingMetadata = false
+    @State private var metadataCommitted = false
     @State private var started = false
 
     var body: some View {
@@ -170,7 +172,7 @@ struct ExportView: View {
                     Text("双指缩放、拖动查看实际 JPEG；三档构图与像素尺寸相同。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            } else if model.generating {
+            } else if model.generating || !started {
                 Spacer()
                 ProgressView("正在生成三档 JPEG…")
                 Spacer()
@@ -225,7 +227,10 @@ struct ExportView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if askMetadata {
-                Button("照片信息") { showingMetadata = true }
+                Button("照片信息") {
+                    metadataCommitted = false
+                    showingMetadata = true
+                }
                     .disabled(model.busy || model.generating)
                     .accessibilityIdentifier("export-metadata")
             }
@@ -233,17 +238,21 @@ struct ExportView: View {
         .task {
             guard !started else { return }
             started = true
-            if askMetadata { showingMetadata = true }
-            else { model.generate(draft: draft, metadata: MetadataChoice()) }
+            model.generate(draft: draft, metadata: metadata)
         }
         .onDisappear { model.cancelRender() }
-        .sheet(isPresented: $showingMetadata) {
+        .sheet(isPresented: $showingMetadata, onDismiss: {
+            if metadataCommitted {
+                model.generate(draft: draft, metadata: metadata)
+            } else {
+                presentationMode.wrappedValue.dismiss()
+            }
+        }) {
             MetadataSelectionView(draft: draft, choice: metadata) { choice in
                 metadata = choice
+                metadataCommitted = true
                 showingMetadata = false
-                model.generate(draft: draft, metadata: choice)
             }
-            .interactiveDismissDisabled()
         }
         .alert(item: $model.prompt) { prompt in
             switch prompt {
@@ -264,7 +273,7 @@ struct ExportView: View {
     }
 }
 
-private struct MetadataSelectionView: View {
+struct MetadataSelectionView: View {
     let draft: CollageDraft
     let completion: (MetadataChoice) -> Void
     @State private var choice: MetadataChoice
@@ -325,14 +334,18 @@ private struct MetadataSelectionView: View {
                     Text("信息只能从已选文件读取；不可用时不会申请全库访问权限。")
                         .font(.caption)
                 }
-                Section {
-                    Button("不写入信息，生成预览") { completion(MetadataChoice()) }
-                        .accessibilityIdentifier("metadata-none")
-                    Button("使用所选信息，生成预览") {
-                        completion(choice)
-                    }
-                    .accessibilityIdentifier("metadata-apply")
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    completion(choice)
+                } label: {
+                    Text("完成").frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .accessibilityIdentifier("metadata-done")
+                .padding()
+                .background(Color(uiColor: .systemGroupedBackground))
             }
             .navigationTitle("是否写入照片信息？")
             .navigationBarTitleDisplayMode(.inline)

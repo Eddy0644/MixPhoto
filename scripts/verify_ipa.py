@@ -18,7 +18,7 @@ def verify(path):
         info = plistlib.loads(archive.read(root + "Info.plist"))
         assert info["CFBundleIdentifier"] == "moe.eddy.mixphoto", "Wrong bundle identifier"
         assert info["MinimumOSVersion"] == "15.0", "Wrong minimum OS"
-        assert info["CFBundleShortVersionString"] == "1.3" and info["CFBundleVersion"] == "4", "Wrong app version"
+        assert info["CFBundleShortVersionString"] == "1.4" and info["CFBundleVersion"] == "5", "Wrong app version"
         assert info["CFBundleSupportedPlatforms"] == ["iPhoneOS"], "Not device platform"
         executable = archive.read(root + info["CFBundleExecutable"])
         magic = struct.unpack_from("<I", executable)[0]
@@ -45,7 +45,7 @@ def verify(path):
         assert platforms == [2], f"Expected iOS device platform 2, got {platforms}"
         assert minimum_versions == [15 << 16], f"Mach-O was not linked for iOS 15.0: {minimum_versions}"
     digest = hashlib.file_digest(open(path, "rb"), "sha256").hexdigest()
-    print(f"Verified unsigned arm64 MixPhoto 1.3, plist and Mach-O minimum iOS 15.0: {digest}  {Path(path).name}")
+    print(f"Verified unsigned arm64 MixPhoto 1.4, plist and Mach-O minimum iOS 15.0: {digest}  {Path(path).name}")
 
 
 if __name__ == "__main__":

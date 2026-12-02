@@ -20,6 +20,10 @@ enum CollageExporter {
         let canvas = draft.canvasSize
         guard canvas.width.isFinite, canvas.height.isFinite, canvas.width > 0, canvas.height > 0,
               draft.gap.isFinite, draft.gap >= 0,
+              draft.textLayers.allSatisfy({ layer in
+                  layer.center.x.isFinite && layer.center.y.isFinite
+                      && layer.fontSize.isFinite && layer.fontSize > 0
+              }),
               draft.cells.allSatisfy({ cell in
                   let r = cell.rect
                   return r.origin.x.isFinite && r.origin.y.isFinite && r.width.isFinite && r.height.isFinite
@@ -61,6 +65,9 @@ enum CollageExporter {
             guard rect.intersects(canvasRect) else { continue }
             try draw(photo: photo, transform: cell.transform, rect: rect, shape: cell.shape, context: context)
         }
+        try Task.checkCancellation()
+        CollageTextRenderer.draw(draft.textLayers, canvasSize: draft.canvasSize,
+                                 outputSize: dimensions.size, context: context)
         guard let image = context.makeImage() else { throw MixError("无法生成拼图。") }
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("MixPhoto-export-\(UUID().uuidString)", isDirectory: true)

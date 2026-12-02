@@ -268,6 +268,116 @@ final class ImagingTests: XCTestCase {
         XCTAssertThrowsError(try CollageExporter.dimensions(for: draft))
     }
 
+    func testTextMovementIsRelativeToDisplayedCanvasAndCannotDisappear() {
+        var layer = CollageTextLayer(text: "文字", fontSize: 24)
+        let origin = layer.center
+        layer.move(from: origin, translation: CGSize(width: 30, height: -20),
+                   displayedCanvas: CGSize(width: 300, height: 200))
+        XCTAssertEqual(layer.center.x, 0.6, accuracy: 0.0001)
+        XCTAssertEqual(layer.center.y, 0.4, accuracy: 0.0001)
+        // Every update uses the gesture's starting center, not the previous update.
+        layer.move(from: origin, translation: CGSize(width: 60, height: -40),
+                   displayedCanvas: CGSize(width: 300, height: 200))
+        XCTAssertEqual(layer.center.x, 0.7, accuracy: 0.0001)
+        XCTAssertEqual(layer.center.y, 0.3, accuracy: 0.0001)
+        layer.move(from: origin, translation: CGSize(width: 10_000, height: -10_000),
+                   displayedCanvas: CGSize(width: 300, height: 200))
+        XCTAssertEqual(layer.center, CGPoint(x: 1, y: 0))
+    }
+
+    func testMultipleStyledTextLayersMatchSharedPreviewPlacementInEveryJPEG() async throws {
+        var draft = CollageDraft(title: "文字", canvasSize: CGSize(width: 400, height: 300),
+                                 cells: [], photos: [], targetCount: 0)
+        draft.textLayers = [
+            CollageTextLayer(text: "Hello\n世界", center: CGPoint(x: 0.28, y: 0.3), fontSize: 36,
+                             style: .serif, isBold: true, color: CanvasColor(red: 1, green: 0, blue: 0)),
+            CollageTextLayer(text: "MixPhoto", center: CGPoint(x: 0.65, y: 0.76), fontSize: 28,
+                             style: .monospaced, color: CanvasColor(red: 0, green: 0, blue: 1))
+        ]
+        let result = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: result.directory) }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let preview = UIGraphicsImageRenderer(size: draft.canvasSize, format: format).image { renderer in
+            UIColor.white.setFill()
+            renderer.fill(CGRect(origin: .zero, size: draft.canvasSize))
+            CollageTextRenderer.draw(draft.textLayers, canvasSize: draft.canvasSize,
+                                     outputSize: draft.canvasSize, context: renderer.cgContext)
+        }
+        let previewImage = try XCTUnwrap(preview.cgImage)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 400, height: 300, bitsPerComponent: 8,
+                                            bytesPerRow: 400 * 4, space: space,
+                                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(previewImage, in: CGRect(origin: .zero, size: draft.canvasSize))
+        let data = try XCTUnwrap(context.data)
+        let expected = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: 400 * 300 * 4))
+        let frames = draft.textLayers.map { CollageTextRenderer.frame(of: $0, canvasSize: draft.canvasSize) }
+        var coloredPixels = [0, 0]
+        for candidate in result.candidates {
+            let actual = try decode(candidate.url)
+            XCTAssertEqual(actual.width, 400)
+            XCTAssertEqual(actual.height, 300)
+            var compared = 0
+            for y in 1..<299 {
+                for x in 1..<399 {
+                    let index = (y * 400 + x) * 4
+                    let isRed = expected[index] > 220 && expected[index + 1] < 35 && expected[index + 2] < 35
+                    let isBlue = expected[index] < 35 && expected[index + 1] < 35 && expected[index + 2] > 220
+                    guard isRed || isBlue else { continue }
+                    let colorIndex = isRed ? 0 : 1
+                    XCTAssertTrue(frames[colorIndex].contains(CGPoint(x: x, y: y)))
+                    // Compare colored glyph interiors, not antialiased/JPEG edges.
+                    let neighbors = [index - 4, index + 4, index - 1600, index + 1600]
+                    guard neighbors.allSatisfy({ abs(Int(expected[$0 + 1]) - Int(expected[index + 1])) < 10 }) else { continue }
+                    let green = Double(actual.bytes[index + 1]) / 255
+                    XCTAssertLessThan(green, 0.25)
+                    if isRed {
+                        XCTAssertGreaterThan(actual.bytes[index], actual.bytes[index + 2])
+                    } else {
+                        XCTAssertGreaterThan(actual.bytes[index + 2], actual.bytes[index])
+                    }
+                    coloredPixels[colorIndex] += 1
+                    compared += 1
+                }
+            }
+            XCTAssertGreaterThan(compared, 100)
+        }
+        XCTAssertGreaterThan(coloredPixels[0], 100)
+        XCTAssertGreaterThan(coloredPixels[1], 100)
+
+        draft.textLayers[0].text = "改字"
+        draft.textLayers[0].style = .rounded
+        draft.textLayers[0].fontSize = 48
+        XCTAssertNotEqual(CollageTextRenderer.frame(of: draft.textLayers[0], canvasSize: draft.canvasSize), frames[0])
+        draft.textLayers.removeAll()
+        let deleted = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: deleted.directory) }
+        let blank = try decode(deleted.candidates[1].url)
+        for frame in frames {
+            assertPixel(blank, x: frame.midX / 400, y: frame.midY / 300,
+                        equals: RGB(r: 1, g: 1, b: 1))
+        }
+    }
+
+    func testTextLayoutWrapsAndScalesWithNativeCanvas() throws {
+        let layer = CollageTextLayer(text: "Multiple lines of wrapped text with 中文", fontSize: 40,
+                                     style: .rounded, isBold: true)
+        let canvas = CGSize(width: 240, height: 400)
+        let size = CollageTextRenderer.size(of: layer, canvasSize: canvas)
+        XCTAssertLessThanOrEqual(size.width, ceil(canvas.width * 0.9))
+        XCTAssertGreaterThan(size.height, layer.fontSize * 2)
+        let frame = CollageTextRenderer.frame(of: layer, canvasSize: canvas)
+        XCTAssertEqual(frame.midX, 120, accuracy: 0.001)
+        XCTAssertEqual(frame.midY, 200, accuracy: 0.001)
+        var draft = CollageDraft(title: "无效文字", canvasSize: canvas, cells: [], photos: [], targetCount: 0)
+        draft.textLayers = [layer]
+        draft.textLayers[0].fontSize = .nan
+        XCTAssertThrowsError(try CollageExporter.dimensions(for: draft))
+    }
+
     private func makeDraft(_ photos: [PhotoInput]) -> CollageDraft {
         let cells = photos.enumerated().map { index, photo in
             CollageCell(rect: CGRect(x: Double(index) / Double(photos.count), y: 0,
