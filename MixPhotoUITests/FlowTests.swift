@@ -263,10 +263,9 @@ final class FlowTests: XCTestCase {
     @MainActor
     private func replaceNumber(_ field: XCUIElement, with value: String, in app: XCUIApplication) {
         scrollTo(field, in: app)
-        field.tap()
-        field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         let old = field.value as? String ?? ""
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count) + value + "\n")
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count) + value + "\n")
     }
 
     @MainActor
