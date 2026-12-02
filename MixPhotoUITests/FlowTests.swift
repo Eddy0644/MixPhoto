@@ -224,8 +224,10 @@ final class FlowTests: XCTestCase {
         let firstRow = reorder.element(boundBy: 0)
         let secondRow = reorder.element(boundBy: 1)
         let from = firstRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        from.press(forDuration: 0.5, thenDragTo: secondRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
-        XCTAssertGreaterThan(imageRow.frame.midY, textRow.frame.midY)
+        from.press(forDuration: 1, thenDragTo: secondRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.1)),
+                   withVelocity: .slow, thenHoldForDuration: 0.5)
+        screenshot(app, "LayerOrder")
+        XCTAssertGreaterThan(imageRow.frame.midY, textRow.frame.midY, app.debugDescription)
         app.buttons["inspector-close"].tap()
         expectation(for: NSPredicate(format: "label == '草稿已保存'"), evaluatedWith: app.staticTexts["draft-status"])
         waitForExpectations(timeout: 15)
