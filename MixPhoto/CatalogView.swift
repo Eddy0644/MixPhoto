@@ -1,15 +1,17 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import PhotosUI
 
 struct CatalogView: View {
     @StateObject private var store = TemplateStore()
+    @StateObject private var selectionLoader = PhotoSelectionLoader()
     @State private var count = 2
     @State private var pickerTemplate: CollageTemplate?
     @State private var draft: CollageDraft?
     @State private var showEditor = false
     @State private var showImports = false
     @State private var showSettings = false
-    @State private var pickerError: String?
+    @State private var pendingSelection: (CollageTemplate, [PHPickerResult])?
     @State private var error: String?
 
     var body: some View {
@@ -31,7 +33,7 @@ struct CatalogView: View {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                             Button {
                                 draft = nil
-                                pickerError = nil
+                                pendingSelection = nil
                                 pickerTemplate = entry.template
                             } label: {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -68,20 +70,10 @@ struct CatalogView: View {
                         .accessibilityIdentifier("settings-open")
                 }
             }
-            .sheet(item: $pickerTemplate, onDismiss: {
-                if let pickerError { error = pickerError }
-                else if draft != nil { showEditor = true }
-            }) { template in
-                PhotoPicker(count: template.cells.count) { outcome in
-                    switch outcome {
-                    case .selected(let photos):
-                        draft = CollageDraft(template: template, ratio: template.ratio, placements: photos.map { PhotoPlacement(photo: $0) })
-                    case .cancelled:
-                        break
-                    case .failed(let message):
-                        pickerError = message
-                    }
-                    // Save the result before closing; onDismiss routes to the editor or error.
+            .sheet(item: $pickerTemplate, onDismiss: loadPendingSelection) { template in
+                PhotoPicker(count: template.cells.count) { results in
+                    pendingSelection = (template, results)
+                    // Close the system picker before showing any app progress or error UI.
                     pickerTemplate = nil
                 }
             }
@@ -99,6 +91,44 @@ struct CatalogView: View {
             } message: { Text(error ?? "") }
         }
         .navigationViewStyle(.stack)
+        .disabled(selectionLoader.isLoading)
+        .accessibilityHidden(selectionLoader.isLoading)
+        .overlay {
+            if selectionLoader.isLoading {
+                ZStack {
+                    Color.black.opacity(0.25).ignoresSafeArea()
+                    VStack(spacing: 20) {
+                        Text("正在读取所选图片").font(.headline)
+                            .accessibilityIdentifier("picker-loading")
+                        ProgressView()
+                        Text(selectionLoader.message).multilineTextAlignment(.center)
+                        Button("取消读取") { selectionLoader.cancel() }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("picker-cancel-loading")
+                    }
+                    .padding(24)
+                    .frame(maxWidth: 360)
+                    .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 16))
+                    .padding()
+                }
+            }
+        }
+        .onDisappear { selectionLoader.cancel() }
+    }
+
+    private func loadPendingSelection() {
+        guard let (template, results) = pendingSelection else { return }
+        pendingSelection = nil
+        guard !results.isEmpty else { return }
+        selectionLoader.load(results, count: template.cells.count) { result in
+            switch result {
+            case .success(let photos):
+                draft = CollageDraft(template: template, ratio: template.ratio, placements: photos.map { PhotoPlacement(photo: $0) })
+                showEditor = true
+            case .failure(let failure):
+                error = failure.localizedDescription
+            }
+        }
     }
 }
 

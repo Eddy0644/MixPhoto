@@ -97,7 +97,7 @@ final class FlowTests: XCTestCase {
         add.tap()
         XCTAssertTrue(app.buttons["swap"].waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertFalse(photos.firstMatch.exists)
-        XCTAssertFalse(app.otherElements["picker-loading"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["picker-loading"].exists)
     }
 
     @MainActor
