@@ -216,16 +216,15 @@ final class FlowTests: XCTestCase {
         XCTAssertLessThan(imageHandle.frame.midX - imageTopLeft.frame.midX, imageWidth - 5)
         XCTAssertLessThan(imageHandle.frame.midY - imageTopLeft.frame.midY, imageHeight - 5)
         app.buttons["tool-mask"].tap()
-        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'layer-row-'")).matching(identifier: image.identifier.replacingOccurrences(of: "imageLayer-", with: "layer-row-"))
-        scrollTo(rows.firstMatch, in: app)
+        let imageRow = app.descendants(matching: .any)[image.identifier.replacingOccurrences(of: "imageLayer-", with: "layer-row-")].firstMatch
+        let textRow = app.descendants(matching: .any)[text.identifier.replacingOccurrences(of: "textLayer-", with: "layer-row-")].firstMatch
+        scrollTo(textRow, in: app)
         let reorder = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reorder' OR label BEGINSWITH '重新排序' OR label BEGINSWITH '重排'"))
         XCTAssertGreaterThanOrEqual(reorder.count, 2, app.debugDescription)
         let firstRow = reorder.element(boundBy: 0)
         let secondRow = reorder.element(boundBy: 1)
         let from = firstRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         from.press(forDuration: 0.5, thenDragTo: secondRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
-        let imageRow = app.descendants(matching: .any)[image.identifier.replacingOccurrences(of: "imageLayer-", with: "layer-row-")].firstMatch
-        let textRow = app.descendants(matching: .any)[text.identifier.replacingOccurrences(of: "textLayer-", with: "layer-row-")].firstMatch
         XCTAssertGreaterThan(imageRow.frame.midY, textRow.frame.midY)
         app.buttons["inspector-close"].tap()
         expectation(for: NSPredicate(format: "label == '草稿已保存'"), evaluatedWith: app.staticTexts["draft-status"])
@@ -252,7 +251,7 @@ final class FlowTests: XCTestCase {
             let moveDown = element.exists && element.frame.midY < (top + bottom) / 2
             let origin = app.coordinate(withNormalizedOffset: .zero)
             let mid = (top + bottom) / 2
-            let distance = min((bottom - top) * 0.7, max(42, abs(element.frame.midY - mid)))
+            let distance = element.exists ? min((bottom - top) * 0.7, max(42, abs(element.frame.midY - mid))) : (bottom - top) * 0.7
             let half = moveDown ? distance / 2 : -distance / 2
             let start = origin.withOffset(CGVector(dx: app.frame.width - 12, dy: mid - half))
             let end = origin.withOffset(CGVector(dx: app.frame.width - 12, dy: mid + half))
