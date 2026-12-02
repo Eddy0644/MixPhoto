@@ -20,5 +20,5 @@ else:
     originals = {row[0] for row in before}
     created = [row for row in rows if row[0] not in originals]
     assert len(created) == 2, f"Expected two saved collages, got {created}"
-    assert all(max(row[1:]) >= 1024 and max(row[1:]) <= 4096 for row in created), created
+    assert {tuple(row[1:]) for row in created} == {(1212, 600), (3200, 2400)}, created
     print(f"Verified: all {len(before)} original assets retained, 2 real collages added:", created)

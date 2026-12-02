@@ -21,6 +21,27 @@ enum TemplateLibrary {
         let ratio = template.aspect[0] / template.aspect[1]
         guard ratio.isFinite, (0.25...4).contains(ratio) else { throw invalid("比例必须介于 1:4 和 4:1。") }
         guard (2...6).contains(template.cells.count) else { throw invalid("必须包含 2–6 个格子。") }
+        if let shapes = template.shapes {
+            guard shapes.count == template.cells.count else { throw invalid("shapes 数量必须与 cells 一致。") }
+            for shape in shapes where shape.kind == .polygon {
+                guard let points = shape.points, (3...32).contains(points.count),
+                      points.allSatisfy({ $0.count == 2 && $0.allSatisfy({ $0.isFinite && (0...1).contains($0) }) }) else {
+                    throw invalid("多边形需要 3–32 个位于 0–1 范围的 [x,y] 顶点。")
+                }
+                let area = points.indices.reduce(0.0) { sum, index in
+                    let next = points[(index + 1) % points.count]
+                    return sum + points[index][0] * next[1] - next[0] * points[index][1]
+                }
+                guard abs(area) > 1e-9 else { throw invalid("多边形面积不能为零。") }
+            }
+        }
+        if template.layoutAxis != nil || template.bands != nil {
+            guard let axis = template.layoutAxis, ["rows", "columns"].contains(axis),
+                  let bands = template.bands, !bands.isEmpty,
+                  bands.allSatisfy({ (1...6).contains($0) }), bands.reduce(0, +) == template.cells.count else {
+                throw invalid("自适应布局需要 rows/columns 轴以及格数总和正确的 bands。")
+            }
+        }
         // Only absorb floating-point arithmetic noise, not visible gaps or intersections.
         let epsilon = 1e-12
         for (index, cell) in template.cells.enumerated() {
@@ -34,7 +55,9 @@ enum TemplateLibrary {
             for previous in template.cells.prefix(index) {
                 let width = min(cell[0] + cell[2], previous[0] + previous[2]) - max(cell[0], previous[0])
                 let height = min(cell[1] + cell[3], previous[1] + previous[3]) - max(cell[1], previous[1])
-                if width > epsilon && height > epsilon { throw invalid("第 \(index + 1) 格与其他格子内部重叠。") }
+                if width > epsilon && height > epsilon && template.allowsOverlap != true {
+                    throw invalid("第 \(index + 1) 格与其他格子内部重叠；如需叠层请显式设置 allowsOverlap。")
+                }
             }
         }
     }
@@ -118,45 +141,87 @@ enum TemplateLibrary {
 
     static let builtins: [CollageTemplate] = {
         var templates: [CollageTemplate] = []
-        for count in 2...6 {
-            var layouts: [String: ([[Double]], [Double])] = [:]
-            func add(_ cells: [[Double]], aspect: [Double] = [4, 3]) {
-                let key = layoutKey(cells)
-                if layouts[key] == nil { layouts[key] = (cells, aspect) }
+        func addRows(_ bands: [Int], name: String, transpose: Bool = false, rounded: Bool = false) {
+            var cells: [[Double]] = []
+            let rowWeights = bands.map { 1 / Double($0) }
+            let height = rowWeights.reduce(0, +)
+            var y = 0.0
+            for (row, columns) in bands.enumerated() {
+                let h = rowWeights[row] / height
+                for column in 0..<columns { cells.append([Double(column) / Double(columns), y, 1 / Double(columns), h]) }
+                y += h
             }
-            func transpose(_ cells: [[Double]]) -> [[Double]] { cells.map { [$0[1], $0[0], $0[3], $0[2]] } }
-            func compositions(_ remaining: Int, _ rows: [Int]) {
-                if remaining == 0 {
-                    let height = 1 / Double(rows.count)
-                    var cells: [[Double]] = []
-                    for (row, columns) in rows.enumerated() {
-                        for column in 0..<columns {
-                            cells.append([Double(column) / Double(columns), Double(row) * height, 1 / Double(columns), height])
-                        }
-                    }
-                    add(cells)
-                    add(transpose(cells), aspect: [3, 4])
-                    return
-                }
-                for next in 1...remaining { compositions(remaining - next, rows + [next]) }
-            }
-            compositions(count, [])
-            var dominant = [[0.0, 0.0, 2.0 / 3.0, 1.0]]
-            for index in 0..<(count - 1) {
-                dominant.append([2.0 / 3.0, Double(index) / Double(count - 1), 1.0 / 3.0, 1.0 / Double(count - 1)])
-            }
-            let mirrored = dominant.map { [max(0, 1 - $0[0] - $0[2]), $0[1], $0[2], $0[3]] }
-            add(dominant)
-            add(mirrored)
-            add(transpose(dominant), aspect: [3, 4])
-            add(transpose(mirrored), aspect: [3, 4])
-            for (index, key) in layouts.keys.sorted().enumerated() {
-                let layout = layouts[key]!
-                // FNV-1a is explicitly defined here; unlike Hasher it is stable across launches.
-                let hash = key.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
-                templates.append(CollageTemplate(id: "builtin-\(count)-\(String(hash, radix: 16))", name: "\(count) 张 · \(index + 1)", aspect: layout.1, cells: layout.0))
-            }
+            if transpose { cells = cells.map { [$0[1], $0[0], $0[3], $0[2]] } }
+            let id = "rows-" + bands.map(String.init).joined(separator: "-") + (transpose ? "-t" : "") + (rounded ? "-r" : "")
+            templates.append(CollageTemplate(id: id, name: name, aspect: transpose ? [height, 1] : [1, height], cells: cells,
+                shapes: rounded ? Array(repeating: .rounded, count: cells.count) : nil,
+                layoutAxis: transpose ? "columns" : "rows", bands: bands))
         }
+        addRows([2], name: "双列 · 截图横拼")
+        addRows([2], name: "双行 · 上下拼接", transpose: true)
+        addRows([2], name: "圆角双列", rounded: true)
+        addRows([3], name: "三列 · 等宽")
+        addRows([3], name: "三行 · 等高", transpose: true)
+        addRows([1, 2], name: "上主图 · 下双图")
+        addRows([2, 1], name: "上双图 · 下主图")
+        addRows([1, 2], name: "左主图 · 右双图", transpose: true)
+        addRows([2, 1], name: "左双图 · 右主图", transpose: true)
+        addRows([2, 2], name: "四格 · 均衡网格")
+        addRows([2, 2], name: "四格 · 圆角网格", rounded: true)
+        addRows([1, 3], name: "主图与三张辅图")
+        addRows([1, 3], name: "左主图与三张辅图", transpose: true)
+        addRows([2, 3], name: "上双图 · 下三图")
+        addRows([3, 2], name: "上三图 · 下双图")
+        addRows([2, 3], name: "左双图 · 右三图", transpose: true)
+        addRows([3, 2], name: "左三图 · 右双图", transpose: true)
+        addRows([3, 3], name: "六格 · 三列两行")
+        addRows([3, 3], name: "六格 · 两列三行", transpose: true)
+        addRows([3, 3], name: "六格 · 圆角网格", rounded: true)
+        let stagger = [[0.0,0,0.34,0.5],[0.34,0,0.66,0.5],[0,0.5,0.66,0.5],[0.66,0.5,0.34,0.5]]
+        templates.append(CollageTemplate(id: "stagger-four", name: "四格 · 交错长短", aspect: [1,1], cells: stagger))
+        templates.append(CollageTemplate(id: "stagger-four-t", name: "四格 · 交错上下", aspect: [1,1], cells: stagger.map { [$0[1],$0[0],$0[3],$0[2]] }))
+        let heroFive = [[0.0,0,0.5,1],[0.5,0,0.25,0.5],[0.75,0,0.25,0.5],[0.5,0.5,0.25,0.5],[0.75,0.5,0.25,0.5]]
+        templates.append(CollageTemplate(id: "hero-five", name: "主图与四格", aspect: [1,1], cells: heroFive))
+        templates.append(CollageTemplate(id: "hero-five-t", name: "上主图与四格", aspect: [1,1], cells: heroFive.map { [$0[1],$0[0],$0[3],$0[2]] }))
+
+        func polygons(_ global: [[[Double]]], id: String, name: String) -> CollageTemplate {
+            var cells: [[Double]] = [], shapes: [MaskShape] = []
+            for vertices in global {
+                let centerX = vertices.map { $0[0] }.reduce(0,+) / Double(vertices.count)
+                let centerY = vertices.map { $0[1] }.reduce(0,+) / Double(vertices.count)
+                let inset = vertices.map { [centerX + ($0[0] - centerX) * 0.96, centerY + ($0[1] - centerY) * 0.96] }
+                let x = inset.map { $0[0] }.min()!, y = inset.map { $0[1] }.min()!
+                let w = inset.map { $0[0] }.max()! - x, h = inset.map { $0[1] }.max()! - y
+                cells.append([x,y,w,h])
+                shapes.append(MaskShape(kind: .polygon, points: inset.map { [($0[0]-x)/w,($0[1]-y)/h] }))
+            }
+            return CollageTemplate(id: id, name: name, aspect: [1,1], cells: cells, shapes: shapes, allowsOverlap: true)
+        }
+        templates.append(polygons([
+            [[0,0],[0.65,0],[0.45,0.48],[0,0.30]],
+            [[0.65,0],[1,0],[1,0.66],[0.45,0.48]],
+            [[0,0.30],[0.45,0.48],[0.25,1],[0,1]],
+            [[0.45,0.48],[1,0.66],[1,1],[0.25,1]]
+        ], id: "slanted-four", name: "四格 · 斜切组合"))
+        var corner = [[0.0,0.0],[0.5,0.0]]
+        for step in 0...8 {
+            let angle = -Double.pi / 2 - Double(step) * Double.pi / 16
+            corner.append([0.5 + 0.28 * cos(angle), 0.5 + 0.28 * sin(angle)])
+        }
+        corner.append([0,0.5])
+        var focus = polygons([corner, Array(corner.map { [1-$0[0],$0[1]] }.reversed()),
+                              Array(corner.map { [$0[0],1-$0[1]] }.reversed()), corner.map { [1-$0[0],1-$0[1]] }],
+                             id: "circle-five", name: "四角与中心圆形")
+        focus.cells.append([0.25,0.25,0.5,0.5]); focus.shapes?.append(.ellipse)
+        templates.append(focus)
+        templates.append(polygons([
+            [[0.5,0],[1,0],[1,0.36],[0.75,0.43],[0.5,0.24]],
+            [[1,0.36],[1,1],[0.66,0.73],[0.75,0.43]],
+            [[1,1],[0,1],[0.34,0.73],[0.66,0.73]],
+            [[0,1],[0,0.36],[0.25,0.43],[0.34,0.73]],
+            [[0,0.36],[0,0],[0.5,0],[0.5,0.24],[0.25,0.43]],
+            [[0.5,0.24],[0.75,0.43],[0.66,0.73],[0.34,0.73],[0.25,0.43]]
+        ], id: "pentagon-six", name: "六格 · 五边形环绕"))
         return templates
     }()
 }

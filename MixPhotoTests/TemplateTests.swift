@@ -2,35 +2,44 @@ import XCTest
 @testable import MixPhoto
 
 final class TemplateTests: XCTestCase {
-    func testBuiltinsCoverEveryCountWithoutDuplicatesAndIncludeTransposes() throws {
+    func testCuratedTemplatesCoverCountsAndAvoidExtremeStrips() throws {
         var ids = Set<String>()
         for count in 2...6 {
             let templates = TemplateLibrary.builtins.filter { $0.cells.count == count }
             XCTAssertFalse(templates.isEmpty)
-            let keys = Set(templates.map { TemplateLibrary.layoutKey($0.cells) })
-            XCTAssertEqual(keys.count, templates.count)
+            var signatures = Set<String>()
             for template in templates {
                 try TemplateLibrary.validate(template)
                 XCTAssertTrue(ids.insert(template.id).inserted)
-                let transposed = template.cells.map { [$0[1], $0[0], $0[3], $0[2]] }
-                XCTAssertTrue(keys.contains(TemplateLibrary.layoutKey(transposed)), template.id)
-            }
-            // All ordered positive compositions appear, including unequal row lengths.
-            for mask in 0..<(1 << (count - 1)) {
-                var rows = [1]
-                for bit in 0..<(count - 1) {
-                    if mask & (1 << bit) != 0 { rows.append(1) }
-                    else { rows[rows.count - 1] += 1 }
+                let shapeData = try JSONEncoder().encode(template.shapes)
+                let signature = TemplateLibrary.layoutKey(template.cells) + String(decoding: shapeData, as: UTF8.self)
+                XCTAssertTrue(signatures.insert(signature).inserted, template.name)
+                if count >= 4 {
+                    XCTAssertFalse(template.cells.allSatisfy { abs($0[2] - 1) < 1e-8 }, template.name)
+                    XCTAssertFalse(template.cells.allSatisfy { abs($0[3] - 1) < 1e-8 }, template.name)
                 }
-                var cells: [[Double]] = []
-                for (row, columns) in rows.enumerated() {
-                    for column in 0..<columns {
-                        cells.append([Double(column) / Double(columns), Double(row) / Double(rows.count), 1 / Double(columns), 1 / Double(rows.count)])
-                    }
-                }
-                XCTAssertTrue(keys.contains(TemplateLibrary.layoutKey(cells)), "\(rows)")
             }
         }
+        XCTAssertTrue(TemplateLibrary.builtins.contains { $0.cells.count == 5 && $0.shapes?.contains(.ellipse) == true })
+        XCTAssertTrue(TemplateLibrary.builtins.contains { $0.cells.count == 4 && $0.shapes?.contains(where: { $0.kind == .polygon }) == true })
+        XCTAssertTrue(TemplateLibrary.builtins.contains { $0.cells.count == 6 && $0.shapes?.contains(where: { $0.kind == .polygon }) == true })
+    }
+
+    func testShapeAndAdaptiveImportValidation() throws {
+        var template = try TemplateLibrary.decodeTemplate(Data(TemplateLibrary.example.utf8))
+        template.shapes = [.ellipse]
+        XCTAssertThrowsError(try TemplateLibrary.validate(template))
+        template.shapes = [.ellipse, MaskShape(kind: .polygon, points: [[0,0],[1,1],[2,0]])]
+        XCTAssertThrowsError(try TemplateLibrary.validate(template))
+        template.shapes = [.ellipse, MaskShape(kind: .polygon, points: [[0,0],[0.5,0.5],[1,1]])]
+        XCTAssertThrowsError(try TemplateLibrary.validate(template))
+        template.shapes = [.ellipse, .rounded]
+        template.layoutAxis = "rows"; template.bands = [3]
+        XCTAssertThrowsError(try TemplateLibrary.validate(template))
+        template.bands = [2]
+        let decoded = try TemplateLibrary.decodeTemplate(JSONEncoder().encode(template))
+        XCTAssertEqual(decoded.shapes, [.ellipse, .rounded])
+        XCTAssertEqual(decoded.bands, [2])
     }
 
     func testValidDuoAndValidationFailures() throws {

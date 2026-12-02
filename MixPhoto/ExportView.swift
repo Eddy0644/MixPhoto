@@ -93,7 +93,7 @@ private final class ExportModel: ObservableObject {
         Task {
             defer { busy = false }
             do {
-                deletionAssets = try await PhotosService.deletionCandidates(photos: draft.placements.map(\.photo))
+                deletionAssets = try await PhotosService.deletionCandidates(photos: draft.usedPhotos)
                 prompt = deletionAssets.isEmpty
                     ? .notice("没有可删除的原图。系统未提供标识或未允许访问；已保存的拼图不受影响。")
                     : .deleteSubset
@@ -137,8 +137,8 @@ struct ExportView: View {
             if let result = model.result {
                 Text("\(Int(result.pixelSize.width)) × \(Int(result.pixelSize.height)) 像素")
                     .font(.headline).accessibilityIdentifier("export-dimensions")
-                if result.upscaled {
-                    Text("源照片较小，已放大至最小导出尺寸。")
+                if result.downscaled {
+                    Text("请求画布 \(Int(draft.canvasSize.width)) × \(Int(draft.canvasSize.height))；为控制内存，导出长边等比缩至 4096 像素。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("JPEG 档位", selection: $model.selectedQuality) {
@@ -194,7 +194,12 @@ struct ExportView: View {
                 Label("拼图已保存到相册", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green).accessibilityIdentifier("export-saved")
                 if !model.deleted {
-                    Button("删除本次原图", role: .destructive) { model.prompt = .deleteIntent }
+                    Button(role: .destructive) { model.prompt = .deleteIntent } label: {
+                        Text("删除本次原图").frame(maxWidth: .infinity)
+                    }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .controlSize(.large)
                         .accessibilityIdentifier("delete-originals")
                         .disabled(model.busy)
                 }
@@ -209,6 +214,7 @@ struct ExportView: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .disabled(model.result == nil || model.generating || model.busy)
             .accessibilityIdentifier("export-save")
         }
@@ -232,7 +238,7 @@ struct ExportView: View {
         }
         .onDisappear { model.cancelRender() }
         .sheet(isPresented: $showingMetadata) {
-            MetadataSelectionView(draft: draft) { choice in
+            MetadataSelectionView(draft: draft, choice: metadata) { choice in
                 metadata = choice
                 showingMetadata = false
                 model.generate(draft: draft, metadata: choice)
@@ -248,7 +254,7 @@ struct ExportView: View {
                              secondaryButton: .cancel(Text("保留原图")))
             case .deleteSubset:
                 return Alert(title: Text("确认删除可访问的原图？"),
-                             message: Text("本次 \(draft.placements.count) 张照片中，可删除 \(model.deletionAssets.count) 张（重复标识已合并）。仅删除此子集，其余原图保留。系统将再次确认。"),
+                             message: Text("本次实际使用的 \(draft.usedPhotos.count) 张照片中，可删除 \(model.deletionAssets.count) 张（重复标识已合并）。仅删除此子集，其余原图保留。系统将再次确认。"),
                              primaryButton: .destructive(Text("删除这 \(model.deletionAssets.count) 张")) { model.deleteOriginals() },
                              secondaryButton: .cancel(Text("保留原图")))
             case .notice(let text):
@@ -261,38 +267,61 @@ struct ExportView: View {
 private struct MetadataSelectionView: View {
     let draft: CollageDraft
     let completion: (MetadataChoice) -> Void
-    @State private var source = -1
-    @State private var includeDate = false
-    @State private var includeGPS = false
+    @State private var choice: MetadataChoice
 
-    private var photo: PhotoInput? {
-        draft.placements.indices.contains(source) ? draft.placements[source].photo : nil
+    init(draft: CollageDraft, choice: MetadataChoice, completion: @escaping (MetadataChoice) -> Void) {
+        self.draft = draft
+        self.completion = completion
+        _choice = State(initialValue: choice)
     }
 
     var body: some View {
         NavigationView {
             Form {
                 Section {
-                    Text("默认不写入照片信息。若需要，请明确选择一张来源，并分别勾选可用字段。不会组合多张照片的位置，也不会复制设备标识。")
-                    Picker("信息来源", selection: $source) {
-                        Text("请选择来源照片").tag(-1)
-                        ForEach(draft.placements.indices, id: \.self) { index in
-                            Text("照片 \(index + 1)").tag(index)
-                        }
-                    }
-                    .accessibilityIdentifier("metadata-source")
-                    if let photo {
-                        Image(uiImage: photo.thumbnail).resizable().scaledToFit().frame(height: 140)
-                    }
+                    Text("默认不写入照片信息。拍摄时间与 GPS 可分别选择不同照片；每列最多选一项。不会复制设备标识，也不会拼接多个位置。")
                 }
-                Section("可选信息") {
-                    Toggle("拍摄时间", isOn: $includeDate).disabled(photo?.captureDate == nil)
-                        .accessibilityIdentifier("metadata-date")
-                    Text(photo?.captureDate ?? "系统未交付拍摄时间")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Toggle("GPS 位置", isOn: $includeGPS).disabled(!hasGPS)
-                        .accessibilityIdentifier("metadata-gps")
-                    Text(gpsDescription).font(.caption).foregroundStyle(.secondary)
+                Section("全部来源照片") {
+                    ScrollView(.horizontal) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Text("照片").frame(width: 60, alignment: .leading)
+                                Text("拍摄时间").frame(width: 112, alignment: .leading)
+                                Text("GPS 位置").frame(width: 112, alignment: .leading)
+                            }.font(.headline)
+                            HStack(alignment: .top, spacing: 8) {
+                                Text("不写入").frame(width: 60, alignment: .leading)
+                                radio("不写入时间", selected: choice.dateSourceID == nil) { choice.dateSourceID = nil }
+                                    .accessibilityIdentifier("metadata-date-none")
+                                radio("不写入 GPS", selected: choice.gpsSourceID == nil) { choice.gpsSourceID = nil }
+                                    .accessibilityIdentifier("metadata-gps-none")
+                            }
+                            Divider()
+                            ForEach(Array(draft.metadataPhotos.enumerated()), id: \.element.id) { index, photo in
+                                HStack(alignment: .top, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Image(uiImage: photo.thumbnail).resizable().scaledToFit()
+                                            .frame(width: 52, height: 52)
+                                        Text("照片 \(index + 1)")
+                                            .font(.caption)
+                                    }.frame(width: 60, alignment: .leading)
+                                    radio(photo.captureDate ?? "拍摄时间不可用", selected: choice.dateSourceID == photo.id) {
+                                        choice.dateSourceID = photo.id
+                                    }
+                                    .disabled(photo.captureDate == nil)
+                                    .accessibilityLabel("照片 \(index + 1) 拍摄时间：\(photo.captureDate ?? "不可用")")
+                                    .accessibilityIdentifier("metadata-date-\(index)")
+                                    radio(gpsDescription(photo), selected: choice.gpsSourceID == photo.id) {
+                                        choice.gpsSourceID = photo.id
+                                    }
+                                    .disabled(!hasGPS(photo))
+                                    .accessibilityLabel("照片 \(index + 1) GPS：\(gpsDescription(photo))")
+                                    .accessibilityIdentifier("metadata-gps-\(index)")
+                                }
+                                Divider()
+                            }
+                        }.padding(.vertical, 4)
+                    }
                     Text("信息只能从已选文件读取；不可用时不会申请全库访问权限。")
                         .font(.caption)
                 }
@@ -300,30 +329,39 @@ private struct MetadataSelectionView: View {
                     Button("不写入信息，生成预览") { completion(MetadataChoice()) }
                         .accessibilityIdentifier("metadata-none")
                     Button("使用所选信息，生成预览") {
-                        completion(MetadataChoice(sourceIndex: source, includeDate: includeDate, includeGPS: includeGPS))
+                        completion(choice)
                     }
-                    .disabled(source < 0 || (!includeDate && !includeGPS))
                     .accessibilityIdentifier("metadata-apply")
                 }
             }
             .navigationTitle("是否写入照片信息？")
             .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: source) { _ in
-                includeDate = false
-                includeGPS = false
-            }
         }
         .navigationViewStyle(.stack)
     }
 
-    private var hasGPS: Bool {
-        guard let gps = photo?.gps else { return false }
+    private func radio(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: selected ? "largecircle.fill.circle" : "circle")
+                .font(.caption)
+                .frame(width: 112, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(selected ? Color.accentColor : Color.primary)
+        .accessibilityValue(selected ? "已选择" : "未选择")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func hasGPS(_ photo: PhotoInput) -> Bool {
+        guard let gps = photo.gps else { return false }
         return gps[kCGImagePropertyGPSLatitude as String] != nil
             && gps[kCGImagePropertyGPSLongitude as String] != nil
     }
 
-    private var gpsDescription: String {
-        guard let gps = photo?.gps,
+    private func gpsDescription(_ photo: PhotoInput) -> String {
+        guard let gps = photo.gps,
               let latitude = gps[kCGImagePropertyGPSLatitude as String],
               let longitude = gps[kCGImagePropertyGPSLongitude as String] else { return "系统未交付可用 GPS 位置" }
         let latitudeRef = gps[kCGImagePropertyGPSLatitudeRef as String] as? String ?? ""

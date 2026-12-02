@@ -18,13 +18,22 @@ struct CatalogView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("选择照片数量和布局，再按顺序选择照片。")
+                    Text("选择模板后按原图尺寸自动排版，进入编辑器仍可自由调整。")
                         .font(.subheadline).foregroundStyle(.secondary)
                     Picker("照片数量", selection: $count) {
                         ForEach(2...6, id: \.self) { Text("\($0) 张").tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("template-count")
+                    Button {
+                        draft = AdaptiveLayout.custom(count: count)
+                        showEditor = true
+                    } label: {
+                        Label("自定义 · \(count) 张：从空白画布开始", systemImage: "plus.rectangle.on.rectangle")
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("custom-canvas")
                     if let message = store.loadError {
                         Text(message).font(.footnote).foregroundStyle(.red)
                     }
@@ -123,7 +132,7 @@ struct CatalogView: View {
         selectionLoader.load(results, count: template.cells.count) { result in
             switch result {
             case .success(let photos):
-                draft = CollageDraft(template: template, ratio: template.ratio, placements: photos.map { PhotoPlacement(photo: $0) })
+                draft = AdaptiveLayout.makeDraft(template: template, photos: photos)
                 showEditor = true
             case .failure(let failure):
                 error = failure.localizedDescription
@@ -143,9 +152,9 @@ private struct TemplateThumbnail: View {
             ZStack(alignment: .topLeading) {
                 Color.white
                 ForEach(Array(template.cells.enumerated()), id: \.offset) { index, cell in
-                    Rectangle()
+                    MaskOutline(shape: template.shapes?[index] ?? .rectangle)
                         .fill(LinearGradient(colors: [colors[index % colors.count], colors[index % colors.count].opacity(0.75)], startPoint: .top, endPoint: .bottom))
-                        .overlay(Rectangle().strokeBorder(.white, lineWidth: 1.5))
+                        .overlay(MaskOutline(shape: template.shapes?[index] ?? .rectangle).stroke(.white, lineWidth: 2))
                         .frame(width: width * CGFloat(cell[2]), height: height * CGFloat(cell[3]))
                         .offset(x: width * CGFloat(cell[0]), y: height * CGFloat(cell[1]))
                 }

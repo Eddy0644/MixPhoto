@@ -16,38 +16,7 @@ final class ImagingTests: XCTestCase {
         static let cyan = RGB(r: 0, g: 1, b: 1)
     }
 
-    func testInverseRotatedCornersStayCoveredAndOffsetsClamp() {
-        let source = CGSize(width: 160, height: 90)
-        let cell = CGSize(width: 200, height: 310)
-        for angle in [0.0, 0.23, .pi / 2, -.pi / 3, .pi] {
-            for zoom in [1.0, 2.0, 8.0] {
-                let transform = PhotoTransform(angle: angle, zoom: zoom,
-                                               offset: CGSize(width: 100, height: -100))
-                let geometry = CollageGeometry.placement(source: source, cell: cell, transform: transform)
-                let c = CGFloat(cos(angle))
-                let s = CGFloat(sin(angle))
-                for x in [-cell.width / 2, cell.width / 2] {
-                    for y in [-cell.height / 2, cell.height / 2] {
-                        let dx = x - geometry.offset.width
-                        let dy = y - geometry.offset.height
-                        let imageX = c * dx + s * dy
-                        let imageY = -s * dx + c * dy
-                        XCTAssertLessThanOrEqual(abs(imageX), geometry.imageSize.width / 2 + 0.0001)
-                        XCTAssertLessThanOrEqual(abs(imageY), geometry.imageSize.height / 2 + 0.0001)
-                    }
-                }
-                // Persisting the displayed clamp must be idempotent, as the editor does at gesture end.
-                let normalized = CGSize(width: (c * geometry.offset.width + s * geometry.offset.height) / cell.width,
-                                        height: (-s * geometry.offset.width + c * geometry.offset.height) / cell.height)
-                let repeated = CollageGeometry.placement(source: source, cell: cell,
-                    transform: PhotoTransform(angle: angle, zoom: zoom, offset: normalized))
-                XCTAssertEqual(repeated.offset.width, geometry.offset.width, accuracy: 0.0001)
-                XCTAssertEqual(repeated.offset.height, geometry.offset.height, accuracy: 0.0001)
-            }
-        }
-    }
-
-    func testOrientedFourColorPixelsSwapZoomRotationAndSharedCellEdge() async throws {
+    func testOrientedSourcePixelsRemainCorrectAfterSwapZoomAndRotation() async throws {
         let directory = try fixtureDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let oriented = try fixture(directory: directory, name: "oriented", orientation: 6)
@@ -64,8 +33,9 @@ final class ImagingTests: XCTestCase {
         assertPixel(first, x: 0.375, y: 0.75, equals: .green)
         assertPixel(first, x: 0.75, y: 0.5, equals: .cyan)
 
-        draft.placements.swapAt(0, 1)
-        draft.placements[1].transform = PhotoTransform(angle: .pi / 2, zoom: 2)
+        draft.cells[0].photo = cyan
+        draft.cells[1].photo = oriented
+        draft.cells[1].transform = PhotoTransform(angle: .pi / 2, zoom: 2)
         let changed = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
         defer { try? FileManager.default.removeItem(at: changed.directory) }
         for candidate in changed.candidates {
@@ -75,36 +45,180 @@ final class ImagingTests: XCTestCase {
             assertPixel(pixels, x: 0.875, y: 0.25, equals: .blue)
             assertPixel(pixels, x: 0.625, y: 0.75, equals: .green)
             assertPixel(pixels, x: 0.875, y: 0.75, equals: .red)
-            // The shared edge and outer edges must not reveal the white canvas, even after rotation.
-            for y in stride(from: 0.05, through: 0.95, by: 0.1) {
-                for x in [0.001, 0.499, 0.5, 0.501, 0.999] {
-                    let color = pixel(pixels, x: x, y: y)
-                    // JPEG chroma subsampling can mix two saturated neighbors into a pastel.
-                    XCTAssertLessThan(min(color.r, color.g, color.b), 0.85, "White seam at \(x), \(y)")
-                }
+        }
+    }
+
+    func testFreeZoomRotationAndMovementExposeBackgroundWithoutChangingOutputSize() async throws {
+        let directory = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let red = try fixture(directory: directory, name: "red", solid: .red)
+        var draft = CollageDraft(title: "自由变换", canvasSize: CGSize(width: 320, height: 320),
+                                 cells: [CollageCell(rect: CGRect(x: 0, y: 0, width: 1, height: 1), photo: red)],
+                                 photos: [red], targetCount: 2)
+        draft.background.color = CanvasColor(red: 0, green: 0, blue: 1)
+        draft.cells[0].transform.zoom = 0.5
+        let small = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: small.directory) }
+        for candidate in small.candidates {
+            let image = try decode(candidate.url)
+            XCTAssertEqual(image.width, 320)
+            XCTAssertEqual(image.height, 320)
+            assertPixel(image, x: 0.5, y: 0.5, equals: .red)
+            assertPixel(image, x: 0.3, y: 0.5, equals: .red)
+            assertPixel(image, x: 0.5, y: 0.3, equals: .blue)
+            assertPixel(image, x: 0.1, y: 0.5, equals: .blue)
+        }
+
+        draft.cells[0].transform = PhotoTransform(angle: .pi / 2, zoom: 0.5,
+                                                 offset: CGSize(width: 0.25, height: -0.1))
+        let moved = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: moved.directory) }
+        XCTAssertEqual(moved.pixelSize, small.pixelSize)
+        for candidate in moved.candidates {
+            let image = try decode(candidate.url)
+            assertPixel(image, x: 0.75, y: 0.2, equals: .red)
+            assertPixel(image, x: 0.75, y: 0.6, equals: .red)
+            assertPixel(image, x: 0.5, y: 0.5, equals: .blue)
+            assertPixel(image, x: 0.75, y: 0.75, equals: .blue)
+        }
+
+        draft.cells[0].transform.offset = CGSize(width: 3, height: -4)
+        let outside = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: outside.directory) }
+        XCTAssertEqual(outside.pixelSize, small.pixelSize)
+        let image = try decode(outside.candidates[1].url)
+        for point in [(0.1, 0.1), (0.5, 0.5), (0.9, 0.9)] {
+            assertPixel(image, x: point.0, y: point.1, equals: .blue)
+        }
+    }
+
+    func testEveryMaskShapeClipsPhotoAndLeavesSelectedBackgroundVisible() async throws {
+        let directory = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let red = try fixture(directory: directory, name: "red", solid: .red)
+        let triangle = MaskShape(kind: .polygon, points: [[0.5, 0], [1, 1], [0, 1]])
+        for shape in [MaskShape.rectangle, .rounded, .ellipse, triangle] {
+            let cell = CollageCell(rect: CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8),
+                                   shape: shape, photo: red, transform: PhotoTransform(fit: .cover))
+            var draft = CollageDraft(title: "形状", canvasSize: CGSize(width: 320, height: 320),
+                                     cells: [cell], photos: [red], targetCount: 2)
+            draft.background.color = CanvasColor(red: 0, green: 1, blue: 1)
+            let result = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+            defer { try? FileManager.default.removeItem(at: result.directory) }
+            for candidate in result.candidates {
+                let image = try decode(candidate.url)
+                assertPixel(image, x: 0.5, y: 0.5, equals: .red)
+                assertPixel(image, x: 0.05, y: 0.5, equals: .cyan)
+                assertPixel(image, x: 0.11, y: 0.11, equals: shape.kind == .rectangle ? .red : .cyan)
             }
         }
     }
 
-    func testAllCandidatesHaveActualByteCountsAndExplicitMetadataWhitelist() async throws {
+    func testEditedMaskPositionAndSizeSetRealPixelBoundaries() async throws {
+        let directory = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let red = try fixture(directory: directory, name: "red", solid: .red)
+        var draft = CollageDraft(title: "编辑蒙版", canvasSize: CGSize(width: 320, height: 320),
+                                 cells: [CollageCell(rect: CGRect(x: 0.125, y: 0.125, width: 0.5, height: 0.5),
+                                                     photo: red, transform: PhotoTransform(fit: .cover))],
+                                 photos: [red], targetCount: 2)
+        draft.background.color = CanvasColor(red: 0, green: 0, blue: 1)
+        let initial = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: initial.directory) }
+        let before = try decode(initial.candidates[1].url)
+        assertPixel(before, x: 0.2, y: 0.2, equals: .red)
+        assertPixel(before, x: 0.7, y: 0.3, equals: .blue)
+
+        draft.cells[0].rect = CGRect(x: 0.375, y: 0.25, width: 0.5, height: 0.625)
+        let resized = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: resized.directory) }
+        for candidate in resized.candidates {
+            let image = try decode(candidate.url)
+            assertPixel(image, x: 0.2, y: 0.2, equals: .blue)
+            assertPixel(image, x: 0.7, y: 0.2, equals: .blue)
+            assertPixel(image, x: 0.7, y: 0.3, equals: .red)
+            assertPixel(image, x: 0.8, y: 0.8, equals: .red)
+            assertPixel(image, x: 0.9, y: 0.8, equals: .blue)
+        }
+    }
+
+    func testBackgroundPhotoEmptyMasksAndOverlappingDrawOrder() async throws {
+        let directory = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let red = try fixture(directory: directory, name: "red", solid: .red)
+        let blue = try fixture(directory: directory, name: "blue", solid: .blue)
+        let unused = try fixture(directory: directory, name: "unused", solid: .green)
+        var draft = CollageDraft(title: "背景", canvasSize: CGSize(width: 320, height: 240),
+                                 cells: [CollageCell(rect: CGRect(x: 0, y: 0, width: 1, height: 1), photo: red,
+                                                     transform: PhotoTransform(fit: .cover)),
+                                         CollageCell(rect: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+                                                     shape: .ellipse, photo: blue, transform: PhotoTransform(fit: .cover)),
+                                         CollageCell(rect: CGRect(x: 0, y: 0, width: 1, height: 1))],
+                                 photos: [red, unused], targetCount: 3)
+        draft.background = CanvasBackground(color: CanvasColor(red: 1, green: 1, blue: 0), photo: blue)
+        XCTAssertEqual(draft.usedPhotos.map(\.id), [red.id, blue.id])
+        XCTAssertEqual(draft.metadataPhotos.map(\.id), [red.id, unused.id, blue.id])
+        let layered = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: layered.directory) }
+        let layers = try decode(layered.candidates[1].url)
+        assertPixel(layers, x: 0.1, y: 0.1, equals: .red)
+        assertPixel(layers, x: 0.5, y: 0.5, equals: .blue)
+        assertPixel(layers, x: 0.27, y: 0.27, equals: .red)
+
+        draft.cells.removeFirst()
+        let background = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: background.directory) }
+        for candidate in background.candidates {
+            let image = try decode(candidate.url)
+            assertPixel(image, x: 0.1, y: 0.1, equals: .blue)
+            assertPixel(image, x: 0.5, y: 0.5, equals: .blue)
+        }
+
+        draft.cells = []
+        draft.background.transform.zoom = 0.5
+        let transformed = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: transformed.directory) }
+        let image = try decode(transformed.candidates[1].url)
+        assertPixel(image, x: 0.1, y: 0.1, equals: .yellow)
+        assertPixel(image, x: 0.5, y: 0.3, equals: .blue)
+        assertPixel(image, x: 0.5, y: 0.8, equals: .yellow)
+
+        draft.background.photo = nil
+        let blank = try await CollageExporter.render(draft: draft, metadata: MetadataChoice())
+        defer { try? FileManager.default.removeItem(at: blank.directory) }
+        assertPixel(try decode(blank.candidates[1].url), x: 0.5, y: 0.5, equals: .yellow)
+    }
+
+    func testAllCandidatesHaveActualBytesAndIndependentWhitelistedMetadataSources() async throws {
         let directory = try fixtureDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = try fixture(directory: directory, name: "source", orientation: 6)
         let other = try fixture(directory: directory, name: "other", solid: .cyan,
                                 captureDate: "2024:06:07 08:09:10", latitude: 42.1, longitude: 13.4)
-        let draft = makeDraft([source, other])
-        let choices = [MetadataChoice(),
-                       MetadataChoice(sourceIndex: 0, includeDate: true, includeGPS: false),
-                       MetadataChoice(sourceIndex: 0, includeDate: false, includeGPS: true),
-                       MetadataChoice(sourceIndex: 0, includeDate: true, includeGPS: true),
-                       MetadataChoice(sourceIndex: 1, includeDate: true, includeGPS: true)]
-        for choice in choices {
-            let result = try await CollageExporter.render(draft: draft, metadata: choice)
+        let background = try fixture(directory: directory, name: "background", solid: .yellow,
+                                     captureDate: "2023:01:02 03:04:05", latitude: 10.2, longitude: 20.3)
+        let missing = try fixture(directory: directory, name: "missing", solid: .blue,
+                                  captureDate: nil, includeGPS: false)
+        var draft = makeDraft([source, other])
+        draft.cells[1].photo = nil // An unused imported source must still be selectable for metadata.
+        draft.photos.append(missing)
+        draft.background.photo = background
+        let cases: [(choice: MetadataChoice, date: String?, latitude: Double?, longitude: Double?)] = [
+            (MetadataChoice(), nil, nil, nil),
+            (MetadataChoice(dateSourceID: source.id), "2025:02:03 04:05:06", nil, nil),
+            (MetadataChoice(gpsSourceID: other.id), nil, 42.1, 13.4),
+            (MetadataChoice(dateSourceID: source.id, gpsSourceID: other.id), "2025:02:03 04:05:06", 42.1, 13.4),
+            (MetadataChoice(dateSourceID: other.id, gpsSourceID: source.id), "2024:06:07 08:09:10", 31.2, 121.5),
+            (MetadataChoice(dateSourceID: background.id, gpsSourceID: background.id), "2023:01:02 03:04:05", 10.2, 20.3),
+            (MetadataChoice(dateSourceID: missing.id, gpsSourceID: missing.id), nil, nil, nil)
+        ]
+        for item in cases {
+            let result = try await CollageExporter.render(draft: draft, metadata: item.choice)
             defer { try? FileManager.default.removeItem(at: result.directory) }
             XCTAssertEqual(result.candidates.map(\.name), ["精简", "均衡", "高清"])
             XCTAssertEqual(result.candidates.count, 3)
-            XCTAssertTrue(result.upscaled)
-            XCTAssertEqual(max(result.pixelSize.width, result.pixelSize.height), 1024)
+            XCTAssertFalse(result.downscaled)
+            XCTAssertEqual(result.pixelSize, draft.canvasSize)
             for candidate in result.candidates {
                 let data = try Data(contentsOf: candidate.url)
                 XCTAssertEqual(candidate.bytes, Int64(data.count))
@@ -115,18 +229,17 @@ final class ImagingTests: XCTestCase {
                 XCTAssertEqual((properties[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1, 1)
                 let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
                 let date = exif?[kCGImagePropertyExifDateTimeOriginal as String] as? String
-                let expectedDate = choice.sourceIndex == 0 ? "2025:02:03 04:05:06" : "2024:06:07 08:09:10"
-                XCTAssertEqual(date, choice.includeDate ? expectedDate : nil)
+                XCTAssertEqual(date, item.date)
                 XCTAssertNil(exif?[kCGImagePropertyExifUserComment as String])
                 let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
                 XCTAssertNil(tiff?[kCGImagePropertyTIFFMake as String])
                 XCTAssertNil(tiff?[kCGImagePropertyTIFFModel as String])
                 let gps = properties[kCGImagePropertyGPSDictionary as String] as? [String: Any]
-                if choice.includeGPS {
+                if let latitude = item.latitude, let longitude = item.longitude {
                     XCTAssertEqual((gps?[kCGImagePropertyGPSLatitude as String] as? NSNumber)?.doubleValue ?? -1,
-                                   choice.sourceIndex == 0 ? 31.2 : 42.1, accuracy: 0.0001)
+                                   latitude, accuracy: 0.0001)
                     XCTAssertEqual((gps?[kCGImagePropertyGPSLongitude as String] as? NSNumber)?.doubleValue ?? -1,
-                                   choice.sourceIndex == 0 ? 121.5 : 13.4, accuracy: 0.0001)
+                                   longitude, accuracy: 0.0001)
                     XCTAssertNil(gps?[kCGImagePropertyGPSProcessingMethod as String])
                 } else {
                     XCTAssertNil(gps)
@@ -135,21 +248,34 @@ final class ImagingTests: XCTestCase {
         }
     }
 
-    func testNativeDimensionsUseZoomAndRespectLongEdgeLimit() throws {
+    func testNativeCanvasDimensionsIgnorePhotoTransformsAndOnlyCapLongEdge() throws {
         let photo = PhotoInput(id: UUID(), url: URL(fileURLWithPath: "/unused"), assetIdentifier: nil,
                                pixelSize: CGSize(width: 4000, height: 4000), thumbnail: UIImage(), captureDate: nil, gps: nil)
         var draft = makeDraft([photo, photo])
-        draft.ratio = 2
+        draft.canvasSize = CGSize(width: 8192, height: 4096)
         XCTAssertEqual(try CollageExporter.dimensions(for: draft).size, CGSize(width: 4096, height: 2048))
-        draft.placements[0].transform.zoom = 4
-        XCTAssertEqual(try CollageExporter.dimensions(for: draft).size, CGSize(width: 2000, height: 1000))
+        XCTAssertTrue(try CollageExporter.dimensions(for: draft).downscaled)
+        draft.cells[0].transform = PhotoTransform(angle: .pi / 3, zoom: 1000,
+                                                 offset: CGSize(width: -300, height: 200))
+        XCTAssertEqual(try CollageExporter.dimensions(for: draft).size, CGSize(width: 4096, height: 2048))
+        draft.canvasSize = CGSize(width: 23, height: 17)
+        XCTAssertEqual(try CollageExporter.dimensions(for: draft).size, CGSize(width: 23, height: 17))
+        XCTAssertFalse(try CollageExporter.dimensions(for: draft).downscaled)
+        draft.cells = []
+        draft.photos = []
+        XCTAssertEqual(try CollageExporter.dimensions(for: draft).size, CGSize(width: 23, height: 17))
+        draft.canvasSize.width = .nan
+        XCTAssertThrowsError(try CollageExporter.dimensions(for: draft))
     }
 
     private func makeDraft(_ photos: [PhotoInput]) -> CollageDraft {
-        let template = CollageTemplate(id: "test-duo", name: "测试双列", aspect: [5, 4],
-                                      cells: [[0, 0, 0.5, 1], [0.5, 0, 0.5, 1]])
-        return CollageDraft(template: template, ratio: template.ratio,
-                            placements: photos.map { PhotoPlacement(photo: $0) })
+        let cells = photos.enumerated().map { index, photo in
+            CollageCell(rect: CGRect(x: Double(index) / Double(photos.count), y: 0,
+                                    width: 1 / Double(photos.count), height: 1),
+                        photo: photo, transform: PhotoTransform(fit: .cover))
+        }
+        return CollageDraft(title: "测试双列", canvasSize: CGSize(width: 200, height: 160),
+                            cells: cells, photos: photos, targetCount: photos.count)
     }
 
     private func fixtureDirectory() throws -> URL {
@@ -159,8 +285,8 @@ final class ImagingTests: XCTestCase {
     }
 
     private func fixture(directory: URL, name: String, orientation: Int = 1, solid: RGB? = nil,
-                         captureDate: String = "2025:02:03 04:05:06",
-                         latitude: Double = 31.2, longitude: Double = 121.5) throws -> PhotoInput {
+                         captureDate: String? = "2025:02:03 04:05:06",
+                         latitude: Double = 31.2, longitude: Double = 121.5, includeGPS: Bool = true) throws -> PhotoInput {
         let width = 160, height = 100
         var bytes = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
@@ -180,16 +306,19 @@ final class ImagingTests: XCTestCase {
                                          provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
         let url = directory.appendingPathComponent("\(name).jpg")
         let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
-        let properties: [CFString: Any] = [
+        var properties: [CFString: Any] = [
             kCGImageDestinationLossyCompressionQuality: 1.0,
             kCGImagePropertyOrientation: orientation,
-            kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: captureDate,
-                                           kCGImagePropertyExifUserComment: "private comment"],
-            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "PrivateMaker", kCGImagePropertyTIFFModel: "PrivateModel"],
-            kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: latitude, kCGImagePropertyGPSLatitudeRef: "N",
-                                          kCGImagePropertyGPSLongitude: longitude, kCGImagePropertyGPSLongitudeRef: "E",
-                                          kCGImagePropertyGPSProcessingMethod: "private method"]
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "PrivateMaker", kCGImagePropertyTIFFModel: "PrivateModel"]
         ]
+        var exif: [CFString: Any] = [kCGImagePropertyExifUserComment: "private comment"]
+        if let captureDate { exif[kCGImagePropertyExifDateTimeOriginal] = captureDate }
+        properties[kCGImagePropertyExifDictionary] = exif
+        if includeGPS {
+            properties[kCGImagePropertyGPSDictionary] = [kCGImagePropertyGPSLatitude: latitude, kCGImagePropertyGPSLatitudeRef: "N",
+                                                        kCGImagePropertyGPSLongitude: longitude, kCGImagePropertyGPSLongitudeRef: "E",
+                                                        kCGImagePropertyGPSProcessingMethod: "private method"]
+        }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return try PhotoLoader.load(url: url, assetIdentifier: nil)

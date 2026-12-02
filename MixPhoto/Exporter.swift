@@ -16,31 +16,20 @@ enum CollageExporter {
         }
     }
 
-    static func dimensions(for draft: CollageDraft) throws -> (size: CGSize, upscaled: Bool) {
-        guard draft.ratio.isFinite, draft.ratio > 0,
-              draft.template.cells.count == draft.placements.count, !draft.placements.isEmpty else {
-            throw MixError("拼图布局与照片不匹配。")
-        }
-        let unit = draft.ratio >= 1
-            ? CGSize(width: 1, height: 1 / draft.ratio)
-            : CGSize(width: draft.ratio, height: 1)
-        var nativeLongEdge = CGFloat.greatestFiniteMagnitude
-        for (cell, placement) in zip(draft.template.cells, draft.placements) {
-            guard cell.count == 4, cell.allSatisfy({ $0.isFinite }), cell[2] > 0, cell[3] > 0,
-                  placement.photo.pixelSize.width > 0, placement.photo.pixelSize.height > 0 else {
-                throw MixError("照片尺寸或模板格子无效。")
-            }
-            let box = CGSize(width: cell[2] * unit.width, height: cell[3] * unit.height)
-            let geometry = CollageGeometry.placement(source: placement.photo.pixelSize, cell: box,
-                                                      transform: placement.transform)
-            nativeLongEdge = min(nativeLongEdge,
-                                 placement.photo.pixelSize.width / geometry.imageSize.width,
-                                 placement.photo.pixelSize.height / geometry.imageSize.height)
-        }
-        let edge = min(4096, max(1024, nativeLongEdge)).rounded(.down)
-        let size = CGSize(width: max(1, (unit.width * edge).rounded()),
-                          height: max(1, (unit.height * edge).rounded()))
-        return (size, edge > nativeLongEdge + 0.5)
+    static func dimensions(for draft: CollageDraft) throws -> (size: CGSize, downscaled: Bool) {
+        let canvas = draft.canvasSize
+        guard canvas.width.isFinite, canvas.height.isFinite, canvas.width > 0, canvas.height > 0,
+              draft.gap.isFinite, draft.gap >= 0,
+              draft.cells.allSatisfy({ cell in
+                  let r = cell.rect
+                  return r.origin.x.isFinite && r.origin.y.isFinite && r.width.isFinite && r.height.isFinite
+                      && r.width > 0 && r.height > 0
+              }) else { throw MixError("画布尺寸或蒙版无效。") }
+        let longestEdge = max(canvas.width, canvas.height)
+        let scale = min(1, 4096 / longestEdge)
+        let size = CGSize(width: max(1, (canvas.width * scale).rounded()),
+                          height: max(1, (canvas.height * scale).rounded()))
+        return (size, longestEdge > 4096)
     }
 
     private static func renderSynchronously(draft: CollageDraft, metadata: MetadataChoice) throws -> ExportResult {
@@ -54,36 +43,23 @@ enum CollageExporter {
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
             throw MixError("无法创建导出画布，请释放设备空间后重试。")
         }
-        context.setFillColor(UIColor.white.cgColor)
-        context.fill(CGRect(origin: .zero, size: dimensions.size))
+        let canvasRect = CGRect(origin: .zero, size: dimensions.size)
+        context.setFillColor(draft.background.color.uiColor.cgColor)
+        context.fill(canvasRect)
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: 1, y: -1)
         context.interpolationQuality = .high
-        for (cell, placement) in zip(draft.template.cells, draft.placements) {
+        if let photo = draft.background.photo {
+            try draw(photo: photo, transform: draft.background.transform, rect: canvasRect,
+                     shape: .rectangle, context: context)
+        }
+        let gap = draft.gap * (dimensions.size.width / draft.canvasSize.width)
+        for cell in draft.cells {
             try Task.checkCancellation()
-            try autoreleasepool {
-                // Round shared normalized edges, not widths, so adjacent cells cannot acquire seams.
-                let left = (cell[0] * Double(width)).rounded()
-                let top = (cell[1] * Double(height)).rounded()
-                let right = ((cell[0] + cell[2]) * Double(width)).rounded()
-                let bottom = ((cell[1] + cell[3]) * Double(height)).rounded()
-                let rect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
-                let geometry = CollageGeometry.placement(source: placement.photo.pixelSize,
-                                                          cell: rect.size, transform: placement.transform)
-                let requiredPixels = max(geometry.imageSize.width, geometry.imageSize.height)
-                let sourcePixels = max(placement.photo.pixelSize.width, placement.photo.pixelSize.height)
-                let image = try PhotoLoader.thumbnail(url: placement.photo.url,
-                                                      maxPixel: max(1, Int(min(requiredPixels, sourcePixels).rounded(.up))))
-                context.saveGState()
-                defer { context.restoreGState() }
-                context.clip(to: rect)
-                context.translateBy(x: rect.midX + geometry.offset.width,
-                                    y: rect.midY + geometry.offset.height)
-                context.rotate(by: geometry.angle)
-                context.translateBy(x: -geometry.imageSize.width / 2, y: geometry.imageSize.height / 2)
-                context.scaleBy(x: 1, y: -1)
-                context.draw(image, in: CGRect(origin: .zero, size: geometry.imageSize))
-            }
+            guard let photo = cell.photo else { continue }
+            let rect = CollageGeometry.frame(cell: cell, canvas: dimensions.size, gap: gap)
+            guard rect.intersects(canvasRect) else { continue }
+            try draw(photo: photo, transform: cell.transform, rect: rect, shape: cell.shape, context: context)
         }
         guard let image = context.makeImage() else { throw MixError("无法生成拼图。") }
         let directory = FileManager.default.temporaryDirectory
@@ -116,17 +92,47 @@ enum CollageExporter {
         try Task.checkCancellation()
         completed = true
         return ExportResult(candidates: candidates, pixelSize: dimensions.size,
-                            upscaled: dimensions.upscaled, directory: directory)
+                            downscaled: dimensions.downscaled, directory: directory)
+    }
+
+    private static func draw(photo: PhotoInput, transform: PhotoTransform, rect: CGRect,
+                             shape: MaskShape, context: CGContext) throws {
+        try Task.checkCancellation()
+        try autoreleasepool {
+            guard photo.pixelSize.width.isFinite, photo.pixelSize.height.isFinite,
+                  photo.pixelSize.width > 0, photo.pixelSize.height > 0 else {
+                throw MixError("照片尺寸无效。")
+            }
+            let geometry = CollageGeometry.placement(source: photo.pixelSize, cell: rect.size, transform: transform)
+            guard geometry.imageSize.width.isFinite, geometry.imageSize.height.isFinite,
+                  geometry.offset.width.isFinite, geometry.offset.height.isFinite else {
+                throw MixError("照片变换超出可绘制范围。")
+            }
+            // Decode only the displayed resolution, never an unbounded full-size source at extreme zoom.
+            let requiredPixels = max(geometry.imageSize.width, geometry.imageSize.height)
+            let sourcePixels = max(photo.pixelSize.width, photo.pixelSize.height)
+            let maxPixel = max(1, Int(min(4096, requiredPixels, sourcePixels).rounded(.up)))
+            let image = try PhotoLoader.thumbnail(url: photo.url, maxPixel: maxPixel)
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.addPath(shape.path(in: rect))
+            context.clip()
+            context.translateBy(x: rect.midX + geometry.offset.width, y: rect.midY + geometry.offset.height)
+            context.rotate(by: geometry.angle)
+            context.translateBy(x: -geometry.imageSize.width / 2, y: geometry.imageSize.height / 2)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(image, in: CGRect(origin: .zero, size: geometry.imageSize))
+        }
     }
 
     private static func properties(draft: CollageDraft, choice: MetadataChoice) -> [CFString: Any] {
         var output: [CFString: Any] = [kCGImagePropertyOrientation: 1]
-        guard draft.placements.indices.contains(choice.sourceIndex) else { return output }
-        let source = draft.placements[choice.sourceIndex].photo
-        if choice.includeDate, let date = source.captureDate {
+        let photos = draft.metadataPhotos
+        if let source = photos.first(where: { $0.id == choice.dateSourceID }),
+           let date = source.captureDate {
             output[kCGImagePropertyExifDictionary] = [kCGImagePropertyExifDateTimeOriginal: date]
         }
-        if choice.includeGPS, let gps = source.gps {
+        if let source = photos.first(where: { $0.id == choice.gpsSourceID }), let gps = source.gps {
             // Never copy the original dictionary: it can contain identifying vendor extensions.
             let keys = [kCGImagePropertyGPSLatitude, kCGImagePropertyGPSLatitudeRef,
                         kCGImagePropertyGPSLongitude, kCGImagePropertyGPSLongitudeRef,
