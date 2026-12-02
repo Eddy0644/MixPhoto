@@ -149,8 +149,19 @@ final class PhotoSelectionLoader: ObservableObject {
         guard let type = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) else {
             throw MixError("所选内容未提供可读取的静态图片。")
         }
+        let gate = PhotoFileCallbackGate()
+        var requestProgress: Progress?
+        defer {
+            // Do not cancel completed PhotoKit requests: cancellation can invoke their callback again.
+            // A cancelled older request must also leave a newer session's progress alone.
+            if progress === requestProgress {
+                observation = nil
+                progress = nil
+            }
+        }
         return try await withCheckedThrowingContinuation { continuation in
-            progress = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+            let operation = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+                guard gate.claim() else { return }
                 do {
                     if let error { throw error }
                     guard let url else { throw MixError("图片下载失败，请检查网络后重试。") }
@@ -162,7 +173,9 @@ final class PhotoSelectionLoader: ObservableObject {
                     continuation.resume(returning: copy)
                 } catch { continuation.resume(throwing: error) }
             }
-            observation = progress?.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
+            requestProgress = operation
+            progress = operation
+            observation = operation.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
                 let percent = Int(progress.fractionCompleted * 100)
                 Task { @MainActor [weak self] in
                     guard let self, self.isLoading, self.progress === progress else { return }
@@ -170,5 +183,19 @@ final class PhotoSelectionLoader: ObservableObject {
                 }
             }
         }
+    }
+}
+
+// PhotoKit may deliver both a file callback and a cancellation callback on background queues.
+private final class PhotoFileCallbackGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !claimed else { return false }
+        claimed = true
+        return true
     }
 }
