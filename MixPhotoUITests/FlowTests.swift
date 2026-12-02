@@ -55,11 +55,13 @@ final class FlowTests: XCTestCase {
         app.buttons["inspector-close"].tap()
         let originalHeight = cell.frame.height
         app.buttons["view-zoom"].tap()
-        app.buttons["放大工作区 2×"].tap()
+        XCTAssertEqual(app.buttons["view-zoom"].value as? String, "2 倍")
         app.buttons["view-pan"].tap()
         XCTAssertGreaterThan(cell.frame.height, originalHeight * 1.8)
         app.buttons["view-zoom"].tap()
-        app.buttons["适合屏幕"].tap()
+        XCTAssertEqual(app.buttons["view-zoom"].value as? String, "4 倍")
+        app.buttons["view-zoom"].tap()
+        XCTAssertEqual(app.buttons["view-zoom"].value as? String, "1 倍")
         screenshot(app, "AdaptiveEditor")
         try previewAndSave(app, expectPrompt: true, inspectMetadata: true)
 

@@ -51,14 +51,14 @@ struct EditorView: View {
                         Button(navigatingCanvas ? "返回编辑" : "移动视野") { navigatingCanvas.toggle() }
                             .accessibilityIdentifier("view-pan")
                     }
-                    Menu {
-                        ForEach([1, 2, 4], id: \.self) { level in
-                            Button(level == 1 ? "适合屏幕" : "放大工作区 \(level)×") {
-                                viewZoom = CGFloat(level); viewOffset = .zero; navigatingCanvas = level != 1
-                            }
-                        }
-                    } label: { Text("\(Int(viewZoom * 100))%") }
+                    Button {
+                        viewZoom = viewZoom < 4 ? viewZoom * 2 : 1
+                        viewOffset = .zero
+                        navigatingCanvas = viewZoom != 1
+                    } label: { Text("\(Int(viewZoom * 100))%").monospacedDigit() }
                     .accessibilityLabel("工作区缩放")
+                    .accessibilityValue("\(Int(viewZoom)) 倍")
+                    .accessibilityHint("依次切换适合屏幕、两倍、四倍视野")
                     .accessibilityIdentifier("view-zoom")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
