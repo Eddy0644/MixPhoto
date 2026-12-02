@@ -207,11 +207,14 @@ final class FlowTests: XCTestCase {
         try chooseOne(app)
         let image = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'imageLayer-'")).firstMatch
         XCTAssertTrue(image.waitForExistence(timeout: 15))
-        let imageSize = image.frame.size
         let imageHandle = app.descendants(matching: .any)["layer-selection-bottom-right"].firstMatch
+        let imageTopLeft = app.descendants(matching: .any)["layer-selection-top-left"].firstMatch
+        let imageWidth = imageHandle.frame.midX - imageTopLeft.frame.midX
+        let imageHeight = imageHandle.frame.midY - imageTopLeft.frame.midY
         let imageStart = imageHandle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         imageStart.press(forDuration: 0.1, thenDragTo: imageStart.withOffset(CGVector(dx: -20, dy: -20)))
-        XCTAssertLessThan(image.frame.width, imageSize.width - 5)
+        XCTAssertLessThan(imageHandle.frame.midX - imageTopLeft.frame.midX, imageWidth - 5)
+        XCTAssertLessThan(imageHandle.frame.midY - imageTopLeft.frame.midY, imageHeight - 5)
         app.buttons["tool-mask"].tap()
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'layer-row-'")).matching(identifier: image.identifier.replacingOccurrences(of: "imageLayer-", with: "layer-row-"))
         scrollTo(rows.firstMatch, in: app)
