@@ -665,17 +665,7 @@ struct EditorView: View {
     }
 
     private func numberField(_ title: String, value: Binding<Double>, identifier: String) -> some View {
-        HStack {
-            Text(title).font(.subheadline)
-            Spacer(minLength: 8)
-            TextField(title, value: value, formatter: EditorNumberFormat.decimal)
-                .textFieldStyle(.roundedBorder)
-                .submitLabel(.done)
-                .multilineTextAlignment(.trailing)
-                .frame(maxWidth: 140)
-                .accessibilityLabel(title)
-                .accessibilityIdentifier(identifier)
-        }
+        EditorNumberField(title: title, value: value, identifier: identifier)
     }
 
     private func canvasDimension(horizontal: Bool) -> Binding<Double> {
@@ -1185,6 +1175,54 @@ private enum EditorAspectRatio: String, CaseIterable, Identifiable {
         case .sixteenNine: return 16.0 / 9.0
         case .nineSixteen: return 9.0 / 16.0
         }
+    }
+}
+
+/// Keep intermediate typing out of the geometry model. Layout/clamping during each
+/// keystroke can replace the formatter's edit buffer and drop digits.
+private struct EditorNumberField: View {
+    let title: String
+    @Binding var value: Double
+    let identifier: String
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(title: String, value: Binding<Double>, identifier: String) {
+        self.title = title
+        _value = value
+        self.identifier = identifier
+        _text = State(initialValue: Self.formatted(value.wrappedValue))
+    }
+
+    var body: some View {
+        HStack {
+            Text(title).font(.subheadline)
+            Spacer(minLength: 8)
+            TextField(title, text: $text)
+                .textFieldStyle(.roundedBorder)
+                .submitLabel(.done)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 140)
+                .focused($focused)
+                .onSubmit { focused = false }
+                .accessibilityLabel(title)
+                .accessibilityIdentifier(identifier)
+        }
+        .onChange(of: focused) { editing in
+            if !editing {
+                if let number = EditorNumberFormat.decimal.number(from: text), number.doubleValue.isFinite {
+                    value = number.doubleValue
+                }
+                text = Self.formatted(value)
+            }
+        }
+        .onChange(of: value) { number in
+            if !focused { text = Self.formatted(number) }
+        }
+    }
+
+    private static func formatted(_ value: Double) -> String {
+        EditorNumberFormat.decimal.string(from: NSNumber(value: value)) ?? ""
     }
 }
 
