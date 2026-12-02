@@ -14,6 +14,7 @@ final class FlowTests: XCTestCase {
             if allow.exists { allow.tap(); return true }
             return false
         }
+        try cancelAndRejectIncompleteSelection(app)
         try chooseTwo(app)
         let swap = app.buttons["swap"]
         XCTAssertTrue(swap.waitForExistence(timeout: 15), app.debugDescription)
@@ -52,6 +53,35 @@ final class FlowTests: XCTestCase {
     }
 
     @MainActor
+    private func cancelAndRejectIncompleteSelection(_ app: XCUIApplication) throws {
+        let template = app.buttons["template-0"]
+        XCTAssertTrue(template.waitForExistence(timeout: 10))
+        template.tap()
+        let photos = app.images.matching(identifier: "PXGGridLayout-Info")
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 60), app.debugDescription)
+        photos.firstMatch.tap()
+        let cancel = app.buttons.matching(NSPredicate(format: "identifier == 'Cancel' OR label == '取消'")).firstMatch
+        XCTAssertTrue(cancel.exists)
+        cancel.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: photos.firstMatch)
+        waitForExpectations(timeout: 10)
+        XCTAssertTrue(template.isHittable)
+        XCTAssertFalse(app.buttons["swap"].exists)
+
+        template.tap()
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 60), app.debugDescription)
+        photos.firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH '添加' OR label BEGINSWITH 'Add'")).firstMatch.tap()
+        let error = app.alerts["无法选择照片"]
+        XCTAssertTrue(error.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(error.staticTexts["这个模板需要恰好 2 张图片，请重新选择。"].exists)
+        error.buttons["好"].tap()
+        XCTAssertFalse(photos.firstMatch.exists)
+        XCTAssertTrue(template.isHittable)
+        XCTAssertFalse(app.buttons["swap"].exists)
+    }
+
+    @MainActor
     private func chooseTwo(_ app: XCUIApplication) throws {
         let template = app.buttons["template-0"]
         XCTAssertTrue(template.waitForExistence(timeout: 10), app.debugDescription)
@@ -66,6 +96,8 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 5), app.debugDescription)
         add.tap()
         XCTAssertTrue(app.buttons["swap"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertFalse(photos.firstMatch.exists)
+        XCTAssertFalse(app.otherElements["picker-loading"].exists)
     }
 
     @MainActor

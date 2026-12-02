@@ -72,9 +72,18 @@ struct CatalogView: View {
                 if let pickerError { error = pickerError }
                 else if draft != nil { showEditor = true }
             }) { template in
-                PhotoPicker(count: template.cells.count, completion: { photos in
-                    draft = CollageDraft(template: template, ratio: template.ratio, placements: photos.map { PhotoPlacement(photo: $0) })
-                }, failure: { message in pickerError = message })
+                PhotoPicker(count: template.cells.count) { outcome in
+                    switch outcome {
+                    case .selected(let photos):
+                        draft = CollageDraft(template: template, ratio: template.ratio, placements: photos.map { PhotoPlacement(photo: $0) })
+                    case .cancelled:
+                        break
+                    case .failed(let message):
+                        pickerError = message
+                    }
+                    // Save the result before closing; onDismiss routes to the editor or error.
+                    pickerTemplate = nil
+                }
             }
             .sheet(isPresented: $showImports) { TemplateImportView(store: store) }
             .sheet(isPresented: $showSettings) { MixPhotoSettingsView() }

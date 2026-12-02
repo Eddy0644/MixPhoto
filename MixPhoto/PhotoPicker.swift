@@ -48,10 +48,14 @@ enum PhotoLoader {
 }
 
 struct PhotoPicker: UIViewControllerRepresentable {
+    enum Outcome {
+        case selected([PhotoInput])
+        case cancelled
+        case failed(String)
+    }
+
     let count: Int
-    let completion: ([PhotoInput]) -> Void
-    let failure: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
+    let onFinish: (Outcome) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
     func makeUIViewController(context: Context) -> PHPickerViewController {
@@ -64,59 +68,152 @@ struct PhotoPicker: UIViewControllerRepresentable {
         picker.delegate = context.coordinator
         return picker
     }
-    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {
+        context.coordinator.parent = self
+    }
 
+    static func dismantleUIViewController(_ uiViewController: PHPickerViewController, coordinator: Coordinator) {
+        coordinator.invalidate()
+    }
+
+    @MainActor
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let parent: PhotoPicker
+        private enum Phase { case selecting, loading, finished }
+        var parent: PhotoPicker
+        private var phase = Phase.selecting
         private var task: Task<Void, Never>?
         private var progress: Progress?
         private var observation: NSKeyValueObservation?
+        private var ownedFiles = Set<URL>()
+        private weak var pickerController: PHPickerViewController?
+        private var loadingView: UIView?
+        private var progressLabel: UILabel?
         init(parent: PhotoPicker) { self.parent = parent }
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            guard !results.isEmpty else { parent.dismiss(); return }
+            // PHPicker may call its delegate again if Add is tapped while a load is pending.
+            guard phase == .selecting else { return }
+            guard !results.isEmpty else { finish(.cancelled); return }
             guard results.count == parent.count else {
-                parent.dismiss()
-                parent.failure("这个模板需要恰好 \(parent.count) 张图片，请重新选择。")
+                finish(.failed("这个模板需要恰好 \(parent.count) 张图片，请重新选择。"))
                 return
             }
-            let alert = UIAlertController(title: "正在读取所选图片", message: "iCloud 图片可能需要下载。", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
-                self?.task?.cancel()
-                self?.progress?.cancel()
-            })
-            picker.present(alert, animated: true)
+            phase = .loading
+            showLoading(in: picker)
             task = Task { @MainActor in
-                var files: [URL] = []
                 do {
                     var photos: [PhotoInput] = []
                     for (index, result) in results.enumerated() {
                         try Task.checkCancellation()
-                        alert.message = "正在读取第 \(index + 1) / \(results.count) 张…"
-                        let url = try await copyFile(provider: result.itemProvider, alert: alert, index: index, total: results.count)
-                        files.append(url)
+                        progressLabel?.text = "正在读取第 \(index + 1) / \(results.count) 张…\niCloud 图片可能需要下载。"
+                        let url = try await copyFile(provider: result.itemProvider, index: index, total: results.count)
+                        // A provider can finish after cancellation. Never hand its late file to a new session.
+                        guard !Task.isCancelled, phase == .loading else {
+                            try? FileManager.default.removeItem(at: url)
+                            throw CancellationError()
+                        }
+                        ownedFiles.insert(url)
                         let photo = try await Task.detached(priority: .userInitiated) {
                             try PhotoLoader.load(url: url, assetIdentifier: result.assetIdentifier)
                         }.value
                         photos.append(photo)
                     }
                     try Task.checkCancellation()
-                    alert.dismiss(animated: false)
-                    parent.dismiss()
-                    parent.completion(photos)
+                    finish(.selected(photos))
                 } catch {
-                    files.forEach { try? FileManager.default.removeItem(at: $0) }
-                    alert.dismiss(animated: false)
-                    parent.dismiss()
-                    if !Task.isCancelled { parent.failure(error.localizedDescription) }
+                    if phase != .finished {
+                        finish(Task.isCancelled ? .cancelled : .failed(error.localizedDescription))
+                    }
                 }
-                observation = nil
-                progress = nil
             }
         }
 
-        @MainActor
-        private func copyFile(provider: NSItemProvider, alert: UIAlertController, index: Int, total: Int) async throws -> URL {
+        private func finish(_ outcome: Outcome) {
+            guard phase != .finished else { return }
+            phase = .finished
+            if case .selected = outcome {
+                // The editor now owns these source files.
+                ownedFiles.removeAll()
+            } else {
+                removeOwnedFiles()
+            }
+            stopLoading()
+            // The sheet owner stores the outcome, then clears its presentation binding.
+            // No environment dismissal or nested UIKit modal transition is involved.
+            parent.onFinish(outcome)
+        }
+
+        func invalidate() {
+            phase = .finished
+            stopLoading()
+            removeOwnedFiles()
+        }
+
+        @objc private func cancelLoading() { finish(.cancelled) }
+
+        private func stopLoading() {
+            task?.cancel()
+            task = nil
+            observation = nil
+            progress?.cancel()
+            progress = nil
+            loadingView?.removeFromSuperview()
+            loadingView = nil
+            progressLabel = nil
+            pickerController?.isModalInPresentation = false
+        }
+
+        private func removeOwnedFiles() {
+            for url in ownedFiles { try? FileManager.default.removeItem(at: url) }
+            ownedFiles.removeAll()
+        }
+
+        private func showLoading(in picker: PHPickerViewController) {
+            pickerController = picker
+            picker.isModalInPresentation = true
+            // A blocking child view leaves a single presented controller, including on iOS 15.
+            let cover = UIView()
+            cover.translatesAutoresizingMaskIntoConstraints = false
+            cover.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.97)
+            cover.accessibilityViewIsModal = true
+            cover.accessibilityIdentifier = "picker-loading"
+            let title = UILabel()
+            title.text = "正在读取所选图片"
+            title.font = .preferredFont(forTextStyle: .headline)
+            title.textAlignment = .center
+            let message = UILabel()
+            message.font = .preferredFont(forTextStyle: .body)
+            message.textAlignment = .center
+            message.numberOfLines = 0
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            let cancel = UIButton(type: .system)
+            cancel.setTitle("取消读取", for: .normal)
+            cancel.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            cancel.accessibilityIdentifier = "picker-cancel-loading"
+            cancel.addTarget(self, action: #selector(cancelLoading), for: .touchUpInside)
+            cancel.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            let stack = UIStackView(arrangedSubviews: [title, spinner, message, cancel])
+            stack.axis = .vertical
+            stack.spacing = 20
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            cover.addSubview(stack)
+            picker.view.addSubview(cover)
+            NSLayoutConstraint.activate([
+                cover.leadingAnchor.constraint(equalTo: picker.view.leadingAnchor),
+                cover.trailingAnchor.constraint(equalTo: picker.view.trailingAnchor),
+                cover.topAnchor.constraint(equalTo: picker.view.topAnchor),
+                cover.bottomAnchor.constraint(equalTo: picker.view.bottomAnchor),
+                stack.leadingAnchor.constraint(equalTo: cover.leadingAnchor, constant: 24),
+                stack.trailingAnchor.constraint(equalTo: cover.trailingAnchor, constant: -24),
+                stack.centerYAnchor.constraint(equalTo: cover.centerYAnchor)
+            ])
+            loadingView = cover
+            progressLabel = message
+            UIAccessibility.post(notification: .screenChanged, argument: title)
+        }
+
+        private func copyFile(provider: NSItemProvider, index: Int, total: Int) async throws -> URL {
             guard let type = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) else {
                 throw MixError("所选内容未提供可读取的静态图片。")
             }
@@ -133,9 +230,12 @@ struct PhotoPicker: UIViewControllerRepresentable {
                         continuation.resume(returning: copy)
                     } catch { continuation.resume(throwing: error) }
                 }
-                observation = progress?.observe(\.fractionCompleted, options: [.new]) { progress, _ in
+                observation = progress?.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
                     let percent = Int(progress.fractionCompleted * 100)
-                    Task { @MainActor in alert.message = "第 \(index + 1) / \(total) 张：\(percent)%\n正在读取或从 iCloud 下载…" }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.phase == .loading, self.progress === progress else { return }
+                        self.progressLabel?.text = "第 \(index + 1) / \(total) 张：\(percent)%\n正在读取；iCloud 图片可能需要下载。"
+                    }
                 }
             }
         }
