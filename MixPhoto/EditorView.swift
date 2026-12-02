@@ -331,10 +331,10 @@ struct EditorView: View {
             Image(uiImage: layer.photo.thumbnail).resizable()
                 .frame(width: size.width, height: size.height)
                 .overlay(layerTouch(id, size: size, angle: layer.angle, canvas: canvas))
-                .rotationEffect(.radians(layer.angle))
-                .position(x: layer.center.x * canvas.width, y: layer.center.y * canvas.height)
                 .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
                 .accessibilityLabel("图片图层").accessibilityIdentifier("imageLayer-\(id.uuidString)")
+                .rotationEffect(.radians(layer.angle))
+                .position(x: layer.center.x * canvas.width, y: layer.center.y * canvas.height)
         } else if let layer = draft.textLayers.first(where: { $0.id == id }) {
             let intrinsic = CollageTextRenderer.size(of: layer, canvasSize: draft.canvasSize)
             let size = CGSize(width: intrinsic.width * layer.scale * canvas.width / draft.canvasSize.width,
@@ -342,10 +342,10 @@ struct EditorView: View {
             CollageTextGlyphs(layer: layer, canvasSize: draft.canvasSize)
                 .frame(width: size.width, height: size.height)
                 .overlay(layerTouch(id, size: size, angle: layer.angle, canvas: canvas))
-                .rotationEffect(.radians(layer.angle))
-                .position(x: layer.center.x * canvas.width, y: layer.center.y * canvas.height)
                 .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
                 .accessibilityLabel("文字：\(layer.text)").accessibilityIdentifier("textLayer-\(id.uuidString)")
+                .rotationEffect(.radians(layer.angle))
+                .position(x: layer.center.x * canvas.width, y: layer.center.y * canvas.height)
         }
     }
 
