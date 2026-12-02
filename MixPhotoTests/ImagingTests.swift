@@ -315,12 +315,11 @@ final class ImagingTests: XCTestCase {
         let data = try XCTUnwrap(context.data)
         let expected = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: 400 * 300 * 4))
         let frames = draft.textLayers.map { CollageTextRenderer.frame(of: $0, canvasSize: draft.canvasSize) }
-        var coloredPixels = [0, 0]
         for candidate in result.candidates {
             let actual = try decode(candidate.url)
             XCTAssertEqual(actual.width, 400)
             XCTAssertEqual(actual.height, 300)
-            var compared = 0
+            var coloredPixels = [0, 0]
             for y in 1..<299 {
                 for x in 1..<399 {
                     let index = (y * 400 + x) * 4
@@ -329,9 +328,9 @@ final class ImagingTests: XCTestCase {
                     guard isRed || isBlue else { continue }
                     let colorIndex = isRed ? 0 : 1
                     XCTAssertTrue(frames[colorIndex].contains(CGPoint(x: x, y: y)))
-                    // Compare colored glyph interiors, not antialiased/JPEG edges.
-                    let neighbors = [index - 4, index + 4, index - 1600, index + 1600]
-                    guard neighbors.allSatisfy({ abs(Int(expected[$0 + 1]) - Int(expected[index + 1])) < 10 }) else { continue }
+                    // The color thresholds already select fully covered glyph pixels. Requiring
+                    // four opaque neighbors erodes thin regular-font strokes out of the sample.
+                    // Compare every selected pixel, including those in one-pixel-wide strokes.
                     let green = Double(actual.bytes[index + 1]) / 255
                     XCTAssertLessThan(green, 0.25)
                     if isRed {
@@ -340,13 +339,11 @@ final class ImagingTests: XCTestCase {
                         XCTAssertGreaterThan(actual.bytes[index + 2], actual.bytes[index])
                     }
                     coloredPixels[colorIndex] += 1
-                    compared += 1
                 }
             }
-            XCTAssertGreaterThan(compared, 100)
+            XCTAssertGreaterThan(coloredPixels[0], 100, "Red text coverage in \(candidate.name)")
+            XCTAssertGreaterThan(coloredPixels[1], 100, "Blue text coverage in \(candidate.name)")
         }
-        XCTAssertGreaterThan(coloredPixels[0], 100)
-        XCTAssertGreaterThan(coloredPixels[1], 100)
 
         draft.textLayers[0].text = "改字"
         draft.textLayers[0].style = .rounded

@@ -132,6 +132,9 @@ final class AdaptiveLayoutTests: XCTestCase {
         resized = CollageGeometry.boundedMaskRect(resized, shape: .rectangle)
         XCTAssertEqual(resized.width, 1.99)
         XCTAssertEqual(resized.height, 0.05)
+        let inverted = CollageGeometry.boundedMaskRect(CGRect(x: 0.2, y: 0.3, width: -100, height: -100), shape: .rectangle)
+        XCTAssertEqual(inverted.origin, CGPoint(x: 0.2, y: 0.3))
+        XCTAssertEqual(inverted.size, CGSize(width: 0.04, height: 0.04))
     }
 
     func testGeometryChangesAndPartiallyOffCanvasShapesRecoverPhoto() {

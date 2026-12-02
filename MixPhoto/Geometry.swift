@@ -60,8 +60,10 @@ enum CollageGeometry {
     static func boundedMaskRect(_ rect: CGRect, shape: MaskShape, canvas: CGSize = CGSize(width: 1, height: 1),
                                 gap: CGFloat = 0) -> CGRect {
         var result = rect
-        result.size.width = min(maskSizeRange.upperBound, max(maskSizeRange.lowerBound, rect.width.isFinite ? rect.width : 0.5))
-        result.size.height = min(maskSizeRange.upperBound, max(maskSizeRange.lowerBound, rect.height.isFinite ? rect.height : 0.5))
+        // CGRect.width/height standardize negative dimensions. Resizing past the fixed origin
+        // must stop at the minimum size, not flip the rectangle or grow it on the opposite side.
+        result.size.width = min(maskSizeRange.upperBound, max(maskSizeRange.lowerBound, rect.size.width.isFinite ? rect.size.width : 0.5))
+        result.size.height = min(maskSizeRange.upperBound, max(maskSizeRange.lowerBound, rect.size.height.isFinite ? rect.size.height : 0.5))
         let local = polygon(shape: shape, rect: CGRect(origin: .zero, size: result.size))
         guard let inside = interiorPoint(local) else { return CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5) }
         var anchor = CGPoint(x: 0.5 - inside.x, y: 0.5 - inside.y)

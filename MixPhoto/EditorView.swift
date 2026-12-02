@@ -46,6 +46,21 @@ struct EditorView: View {
             .navigationTitle("编辑拼图")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    if viewZoom != 1 {
+                        Button(navigatingCanvas ? "返回编辑" : "移动视野") { navigatingCanvas.toggle() }
+                            .accessibilityIdentifier("view-pan")
+                    }
+                    Menu {
+                        ForEach([1, 2, 4], id: \.self) { level in
+                            Button(level == 1 ? "适合屏幕" : "放大工作区 \(level)×") {
+                                viewZoom = CGFloat(level); viewOffset = .zero; navigatingCanvas = level != 1
+                            }
+                        }
+                    } label: { Text("\(Int(viewZoom * 100))%") }
+                    .accessibilityLabel("工作区缩放")
+                    .accessibilityIdentifier("view-zoom")
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         finishGesture()
@@ -177,24 +192,6 @@ struct EditorView: View {
                     .font(.caption).padding(8).background(.regularMaterial, in: Capsule()).padding(6)
                     .allowsHitTesting(false)
             }
-        }
-        .overlay(alignment: .topTrailing) {
-            HStack(spacing: 4) {
-                if viewZoom != 1 {
-                    Button(navigatingCanvas ? "返回编辑" : "移动视野") { navigatingCanvas.toggle() }
-                        .accessibilityIdentifier("view-pan")
-                }
-                Menu {
-                    ForEach([1, 2, 4], id: \.self) { level in
-                        Button(level == 1 ? "适合屏幕" : "放大工作区 \(level)×") {
-                            viewZoom = CGFloat(level); viewOffset = .zero; navigatingCanvas = level != 1
-                        }
-                    }
-                } label: { Label("\(Int(viewZoom * 100))%", systemImage: "viewfinder") }
-                .accessibilityLabel("工作区缩放")
-                .accessibilityIdentifier("view-zoom")
-            }
-            .font(.caption.weight(.semibold)).padding(8).background(.regularMaterial, in: Capsule()).padding(6)
         }
     }
 
