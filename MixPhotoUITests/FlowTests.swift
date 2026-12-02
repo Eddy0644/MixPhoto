@@ -30,9 +30,15 @@ final class FlowTests: XCTestCase {
         let angleText = try XCTUnwrap(app.sliders["rotation-slider"].value as? String)
         XCTAssertGreaterThan(abs(try XCTUnwrap(Double(angleText.replacingOccurrences(of: "°", with: "")))), 2)
         scrollTo(app.buttons["zoom-half"], in: app)
-        app.buttons["zoom-half"].tap()
-        let reduced = try XCTUnwrap(zoom.value as? String)
-        XCTAssertLessThan(try XCTUnwrap(Double(reduced.replacingOccurrences(of: "×", with: ""))), 1)
+        // The synthesized rotate gesture may also pinch. Check each actual scale change.
+        var scale = try XCTUnwrap(Double(try XCTUnwrap(zoom.value as? String).replacingOccurrences(of: "×", with: "")))
+        for _ in 0..<8 where scale >= 1 {
+            let before = scale
+            app.buttons["zoom-half"].tap()
+            scale = try XCTUnwrap(Double(try XCTUnwrap(zoom.value as? String).replacingOccurrences(of: "×", with: "")))
+            XCTAssertEqual(scale, before / 2, accuracy: 0.01)
+        }
+        XCTAssertLessThan(scale, 1)
         scrollTo(app.buttons["cell-0"], in: app)
         screenshot(app, "AdaptiveEditor")
         try previewAndSave(app, expectPrompt: true, inspectMetadata: true)
