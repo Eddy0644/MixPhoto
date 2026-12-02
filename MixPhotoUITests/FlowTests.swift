@@ -111,7 +111,9 @@ final class FlowTests: XCTestCase {
         let photos = app.images.matching(identifier: "PXGGridLayout-Info")
         XCTAssertTrue(photos.element(boundBy: savedCount).waitForExistence(timeout: 60))
         photos.element(boundBy: savedCount).tap()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH '添加' OR label BEGINSWITH 'Add'")).firstMatch.tap()
+        // Single-selection PHPicker can finish immediately after the thumbnail tap.
+        let addPhoto = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '添加' OR label BEGINSWITH 'Add'")).firstMatch
+        if addPhoto.waitForExistence(timeout: 2) { addPhoto.tap() }
         XCTAssertTrue(app.buttons["precision-toggle"].waitForExistence(timeout: 20))
         app.buttons["precision-toggle"].tap()
         XCTAssertFalse(photos.firstMatch.exists)
