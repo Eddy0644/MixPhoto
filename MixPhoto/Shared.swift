@@ -181,6 +181,7 @@ struct ExportResult {
 enum Preferences {
     static let askDelete = "askDelete"
     static let askMetadata = "askMetadata"
+    static let autoSaveDraft = "autoSaveDraft"
 }
 
 enum CollageTextStyle: String, CaseIterable, Codable, Identifiable {
