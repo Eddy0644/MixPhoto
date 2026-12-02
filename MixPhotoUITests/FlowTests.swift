@@ -235,8 +235,6 @@ final class FlowTests: XCTestCase {
         let photos = app.images.matching(identifier: "PXGGridLayout-Info")
         XCTAssertTrue(photos.element(boundBy: savedCount).waitForExistence(timeout: 60))
         photos.element(boundBy: savedCount).tap()
-        let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '添加' OR label BEGINSWITH 'Add'")).firstMatch
-        if add.waitForExistence(timeout: 2) { add.tap() }
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: photos.firstMatch)
         waitForExpectations(timeout: 15)
     }
