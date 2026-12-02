@@ -320,6 +320,7 @@ final class ImagingTests: XCTestCase {
             XCTAssertEqual(actual.width, 400)
             XCTAssertEqual(actual.height, 300)
             var coloredPixels = [0, 0]
+            var greenTotal = [0, 0]
             for y in 1..<299 {
                 for x in 1..<399 {
                     let index = (y * 400 + x) * 4
@@ -328,11 +329,9 @@ final class ImagingTests: XCTestCase {
                     guard isRed || isBlue else { continue }
                     let colorIndex = isRed ? 0 : 1
                     XCTAssertTrue(frames[colorIndex].contains(CGPoint(x: x, y: y)))
-                    // The color thresholds already select fully covered glyph pixels. Requiring
-                    // four opaque neighbors erodes thin regular-font strokes out of the sample.
-                    // Compare every selected pixel, including those in one-pixel-wide strokes.
-                    let green = Double(actual.bytes[index + 1]) / 255
-                    XCTAssertLessThan(green, 0.25)
+                    // JPEG chroma subsampling mixes a thin stroke with its white neighbors.
+                    // Require the right hue per pixel and the intended saturation across each glyph run.
+                    greenTotal[colorIndex] += Int(actual.bytes[index + 1])
                     if isRed {
                         XCTAssertGreaterThan(actual.bytes[index], actual.bytes[index + 2])
                     } else {
@@ -343,6 +342,9 @@ final class ImagingTests: XCTestCase {
             }
             XCTAssertGreaterThan(coloredPixels[0], 100, "Red text coverage in \(candidate.name)")
             XCTAssertGreaterThan(coloredPixels[1], 100, "Blue text coverage in \(candidate.name)")
+            for i in coloredPixels.indices {
+                XCTAssertLessThan(Double(greenTotal[i]) / Double(max(1, coloredPixels[i]) * 255), 0.15)
+            }
         }
 
         draft.textLayers[0].text = "改字"

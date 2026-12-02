@@ -134,6 +134,7 @@ struct EditorView: View {
                             Button("收起") { closeInspector() }.accessibilityIdentifier("inspector-close")
                         }.padding(.horizontal).frame(height: 40)
                         ScrollView { inspectorControls(inspector).padding(.horizontal).padding(.bottom) }
+                            .id(inspector)
                     }
                     .frame(height: min(320, proxy.size.height * 0.40))
                 }

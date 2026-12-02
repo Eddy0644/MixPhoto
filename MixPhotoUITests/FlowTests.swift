@@ -158,9 +158,12 @@ final class FlowTests: XCTestCase {
             let bottom = heading.exists ? app.buttons["tool-photo"].frame.minY - 16 : app.frame.height * 0.82
             let moveDown = element.exists && element.frame.midY < (top + bottom) / 2
             let origin = app.coordinate(withNormalizedOffset: .zero)
-            let start = origin.withOffset(CGVector(dx: app.frame.width - 12, dy: moveDown ? top : bottom))
-            let end = origin.withOffset(CGVector(dx: app.frame.width - 12, dy: moveDown ? bottom : top))
-            start.press(forDuration: 0.05, thenDragTo: end)
+            let mid = (top + bottom) / 2
+            let distance = min((bottom - top) * 0.7, max(42, abs(element.frame.midY - mid)))
+            let half = moveDown ? distance / 2 : -distance / 2
+            let start = origin.withOffset(CGVector(dx: app.frame.width - 12, dy: mid - half))
+            let end = origin.withOffset(CGVector(dx: app.frame.width - 12, dy: mid + half))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.4)
         }
         XCTAssertTrue(element.isHittable, "Control not reachable: \(element)")
     }
