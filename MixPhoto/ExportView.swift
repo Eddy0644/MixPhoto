@@ -326,8 +326,6 @@ struct MetadataSelectionView: View {
                             }
                         }.padding(.vertical, 4)
                     }
-                    Text("信息只能从已选文件读取；不可用时不会申请全库访问权限。")
-                        .font(.caption)
                 }
             }
             .safeAreaInset(edge: .bottom) {

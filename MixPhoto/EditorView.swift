@@ -795,7 +795,7 @@ struct EditorView: View {
                 Section("蒙版边框") { borderControls(index: index) }
                     .moveDisabled(true).deleteDisabled(true)
             }
-            Section("图层（上面的行显示在最上层）") {
+            Section("图层") {
                 ForEach(Array(draft.orderedLayerIDs.reversed()), id: \.self) { id in
                     HStack {
                         Button { selectedID = id; backgroundEditing = false } label: {
@@ -864,7 +864,6 @@ struct EditorView: View {
 
     private var canvasControls: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("画布").font(.headline)
             HStack {
                 Button("四边扩大") {
                     resizeCanvas(UIEdgeInsets(top: draft.canvasSize.height * 0.05, left: draft.canvasSize.width * 0.05,

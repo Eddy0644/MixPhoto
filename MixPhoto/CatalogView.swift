@@ -29,7 +29,7 @@ struct CatalogView: View {
                         draft = AdaptiveLayout.custom(count: count)
                         showEditor = true
                     } label: {
-                        Label("自定义 · \(count) 张：从空白画布开始", systemImage: "plus.rectangle.on.rectangle")
+                        Label("自定义 · \(count) 张", systemImage: "plus.rectangle.on.rectangle")
                             .frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .buttonStyle(.borderedProminent)

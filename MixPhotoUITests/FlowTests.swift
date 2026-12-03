@@ -273,6 +273,7 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(scaled.width / scaled.height, taller.width / taller.height, accuracy: 0.02)
         XCTAssertEqual(scaled.midX, taller.midX, accuracy: 1)
         XCTAssertEqual(scaled.midY, taller.midY, accuracy: 1)
+        screenshot(app, "MaskEdgeHandles")
     }
 
     @MainActor
