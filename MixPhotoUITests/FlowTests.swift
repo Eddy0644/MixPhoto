@@ -142,22 +142,13 @@ final class FlowTests: XCTestCase {
         app.buttons["inspector-close"].tap()
         let cell = app.buttons["cell-0"]
         XCTAssertTrue(cell.waitForExistence(timeout: 5))
-        let before = cell.frame.size
-        let handle = app.descendants(matching: .any)["mask-selection-box-bottom-right"].firstMatch
-        XCTAssertTrue(handle.exists, app.debugDescription)
-        let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -35, dy: -25)))
-        XCTAssertLessThan(cell.frame.width, before.width - 10)
-        XCTAssertLessThan(cell.frame.height, before.height - 10)
+        exerciseMaskGestures(app, mask: cell)
 
         app.buttons["tool-photo"].tap()
         app.buttons["mask-fill"].tap()
         try chooseOne(app)
         XCTAssertTrue(app.buttons["precision-toggle"].waitForExistence(timeout: 20))
-        app.buttons["precision-toggle"].tap()
-        scrollTo(app.buttons["zoom-half"], in: app)
-        app.buttons["zoom-half"].tap()
-        XCTAssertEqual(app.sliders["zoom-slider"].value as? String, "0.50×")
+        try exerciseMaskedPhotoGestures(app, mask: cell)
         replaceNumber(app.textFields["photo-x"], with: "200", in: app)
         let bounded = try XCTUnwrap(app.sliders["horizontal-offset-slider"].value as? String)
         XCTAssertLessThan(try XCTUnwrap(Double(bounded.replacingOccurrences(of: "%", with: ""))), 100)
@@ -193,10 +184,10 @@ final class FlowTests: XCTestCase {
         app.buttons["textSaveButton"].tap()
         let text = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'textLayer-'")).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 5))
-        let oldTextCenter = text.frame.midX
-        let textCenter = text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        textCenter.press(forDuration: 0.1, thenDragTo: textCenter.withOffset(CGVector(dx: 40, dy: -24)))
-        XCTAssertEqual(text.frame.midX, oldTextCenter + 40, accuracy: 5)
+        let oldText = text.frame
+        drag(text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), dx: 40, dy: -24)
+        XCTAssertEqual(text.frame.midX, oldText.midX + 40, accuracy: 5)
+        XCTAssertEqual(text.frame.midY, oldText.midY - 24, accuracy: 5)
         text.tap()
         app.buttons["text-edit"].tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
@@ -207,14 +198,20 @@ final class FlowTests: XCTestCase {
         try chooseOne(app)
         let image = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'imageLayer-'")).firstMatch
         XCTAssertTrue(image.waitForExistence(timeout: 15))
-        let imageHandle = app.descendants(matching: .any)["layer-selection-bottom-right"].firstMatch
-        let imageTopLeft = app.descendants(matching: .any)["layer-selection-top-left"].firstMatch
-        let imageWidth = imageHandle.frame.midX - imageTopLeft.frame.midX
-        let imageHeight = imageHandle.frame.midY - imageTopLeft.frame.midY
-        let imageStart = imageHandle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        imageStart.press(forDuration: 0.1, thenDragTo: imageStart.withOffset(CGVector(dx: -20, dy: -20)))
-        XCTAssertLessThan(imageHandle.frame.midX - imageTopLeft.frame.midX, imageWidth - 5)
-        XCTAssertLessThan(imageHandle.frame.midY - imageTopLeft.frame.midY, imageHeight - 5)
+        let oldImage = selectionBounds("layer-selection", in: app)
+        // The image accessibility wrapper spans the workspace. Aim inside the real corners instead.
+        drag(bodyCenter(oldImage, in: app), dx: -26, dy: 24)
+        let movedImage = selectionBounds("layer-selection", in: app)
+        XCTAssertEqual(movedImage.maxX, oldImage.maxX - 26, accuracy: 5)
+        XCTAssertEqual(movedImage.maxY, oldImage.maxY + 24, accuracy: 5)
+        XCTAssertEqual(movedImage.width, oldImage.width, accuracy: 1)
+        XCTAssertEqual(movedImage.height, oldImage.height, accuracy: 1)
+        let imageHandle = element("layer-selection-bottom-right", in: app)
+        drag(imageHandle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), dx: -20, dy: -20)
+        let resizedImage = selectionBounds("layer-selection", in: app)
+        XCTAssertLessThan(resizedImage.width, movedImage.width - 5)
+        XCTAssertLessThan(resizedImage.height, movedImage.height - 5)
+        screenshot(app, "GestureEditing")
         app.buttons["tool-mask"].tap()
         let imageRow = app.descendants(matching: .any)[image.identifier.replacingOccurrences(of: "imageLayer-", with: "layer-row-")].firstMatch
         let textRow = app.descendants(matching: .any)[text.identifier.replacingOccurrences(of: "textLayer-", with: "layer-row-")].firstMatch
@@ -232,6 +229,130 @@ final class FlowTests: XCTestCase {
         expectation(for: NSPredicate(format: "label == '草稿已保存'"), evaluatedWith: app.staticTexts["draft-status"])
         waitForExpectations(timeout: 15)
         screenshot(app, "CustomCanvas")
+    }
+
+    @MainActor
+    private func exerciseMaskGestures(_ app: XCUIApplication, mask: XCUIElement) {
+        let prefix = "mask-selection-box"
+        for edge in ["left", "right", "top", "bottom"] {
+            XCTAssertTrue(element("\(prefix)-edge-\(edge)", in: app).exists)
+        }
+
+        let original = selectionBounds(prefix, in: app)
+        let originalMask = mask.frame
+        drag(bodyCenter(original, in: app), dx: 25, dy: 18)
+        let moved = selectionBounds(prefix, in: app)
+        XCTAssertEqual(moved.midX, original.midX + 25, accuracy: 5)
+        XCTAssertEqual(moved.midY, original.midY + 18, accuracy: 5)
+        XCTAssertEqual(moved.width, original.width, accuracy: 1)
+        XCTAssertEqual(moved.height, original.height, accuracy: 1)
+        XCTAssertEqual(mask.frame.midX, originalMask.midX + 25, accuracy: 5)
+        XCTAssertEqual(mask.frame.midY, originalMask.midY + 18, accuracy: 5)
+
+        let right = element("\(prefix)-edge-right", in: app)
+        drag(right.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), dx: 26, dy: 14)
+        let widened = selectionBounds(prefix, in: app)
+        XCTAssertEqual(widened.width, moved.width + 26, accuracy: 5)
+        XCTAssertEqual(widened.minX, moved.minX, accuracy: 1)
+        XCTAssertEqual(widened.minY, moved.minY, accuracy: 1)
+        XCTAssertEqual(widened.height, moved.height, accuracy: 1)
+
+        let bottom = element("\(prefix)-edge-bottom", in: app)
+        drag(bottom.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), dx: 13, dy: 22)
+        let taller = selectionBounds(prefix, in: app)
+        XCTAssertEqual(taller.height, widened.height + 22, accuracy: 5)
+        XCTAssertEqual(taller.minY, widened.minY, accuracy: 1)
+        XCTAssertEqual(taller.minX, widened.minX, accuracy: 1)
+        XCTAssertEqual(taller.width, widened.width, accuracy: 1)
+
+        let corner = element("\(prefix)-bottom-right", in: app)
+        drag(corner.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), dx: -35, dy: -25)
+        let scaled = selectionBounds(prefix, in: app)
+        XCTAssertLessThan(scaled.width, taller.width - 10)
+        XCTAssertLessThan(scaled.height, taller.height - 10)
+        XCTAssertEqual(scaled.width / scaled.height, taller.width / taller.height, accuracy: 0.02)
+        XCTAssertEqual(scaled.midX, taller.midX, accuracy: 1)
+        XCTAssertEqual(scaled.midY, taller.midY, accuracy: 1)
+    }
+
+    @MainActor
+    private func exerciseMaskedPhotoGestures(_ app: XCUIApplication, mask: XCUIElement) throws {
+        let canvas = element("editor-canvas-frame", in: app)
+        app.buttons["inspector-close"].tap()
+        XCTAssertTrue(canvas.exists)
+        for edge in ["left", "right", "top", "bottom"] {
+            XCTAssertFalse(element("mask-selection-box-edge-\(edge)", in: app).exists)
+        }
+        let originalMask = mask.frame
+        let originalCanvas = canvas.frame
+        let originalPhoto = selectionBounds("photo-selection", in: app)
+        drag(bodyCenter(originalMask, in: app), dx: -22, dy: 17)
+        let movedPhoto = selectionBounds("photo-selection", in: app)
+        XCTAssertEqual(movedPhoto.midX, originalPhoto.midX - 22, accuracy: 5)
+        XCTAssertEqual(movedPhoto.midY, originalPhoto.midY + 17, accuracy: 5)
+        XCTAssertEqual(movedPhoto.width, originalPhoto.width, accuracy: 1)
+        XCTAssertEqual(movedPhoto.height, originalPhoto.height, accuracy: 1)
+        XCTAssertEqual(mask.frame, originalMask)
+        XCTAssertEqual(canvas.frame, originalCanvas)
+
+        app.buttons["tool-photo"].tap()
+        app.buttons["precision-toggle"].tap()
+        let double = app.buttons["zoom-double"]
+        let half = app.buttons["zoom-half"]
+        let zoom = app.sliders["zoom-slider"]
+        scrollTo(double, in: app)
+        XCTAssertEqual(zoom.value as? String, "1.00×")
+        let basePhoto = selectionBounds("photo-selection", in: app)
+        let fixedMask = mask.frame
+        let fixedCanvas = canvas.frame
+        for (button, expected) in [(double, 2.0), (double, 4.0), (double, 8.0),
+                                   (half, 4.0), (half, 2.0), (half, 1.0), (half, 0.5)] {
+            button.tap()
+            let display = try XCTUnwrap(zoom.value as? String)
+            let actual = try XCTUnwrap(Double(display.replacingOccurrences(of: "×", with: "")))
+            XCTAssertEqual(actual, expected)
+            XCTAssertEqual(mask.frame, fixedMask, "Mask moved or resized at \(actual)×")
+            XCTAssertEqual(canvas.frame, fixedCanvas, "Canvas moved or resized at \(actual)×")
+            if expected == 2 {
+                let enlarged = selectionBounds("photo-selection", in: app)
+                XCTAssertEqual(enlarged.width, basePhoto.width * 2, accuracy: 2)
+                XCTAssertEqual(enlarged.height, basePhoto.height * 2, accuracy: 2)
+            } else if expected == 8 {
+                // At 8× the native corners are offscreen. Use the measured 1× outline and the verified zoom.
+                XCTAssertGreaterThan(basePhoto.width * CGFloat(actual), fixedCanvas.width)
+                XCTAssertGreaterThan(basePhoto.height * CGFloat(actual), fixedCanvas.height)
+            }
+        }
+        // Keep the existing 0.5× setup for the following numeric offset test.
+        let reducedPhoto = selectionBounds("photo-selection", in: app)
+        XCTAssertEqual(reducedPhoto.width, basePhoto.width / 2, accuracy: 1)
+        XCTAssertEqual(reducedPhoto.height, basePhoto.height / 2, accuracy: 1)
+    }
+
+    @MainActor
+    private func selectionBounds(_ prefix: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> CGRect {
+        let topLeft = element("\(prefix)-top-left", in: app)
+        let bottomRight = element("\(prefix)-bottom-right", in: app)
+        XCTAssertTrue(topLeft.exists && bottomRight.exists, "Missing \(prefix) corner controls", file: file, line: line)
+        let a = topLeft.frame, b = bottomRight.frame
+        return CGRect(x: a.midX, y: a.midY, width: b.midX - a.midX, height: b.midY - a.midY)
+    }
+
+    @MainActor
+    private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    @MainActor
+    private func bodyCenter(_ bounds: CGRect, in app: XCUIApplication) -> XCUICoordinate {
+        let origin = app.frame.origin
+        return app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: bounds.midX - origin.x, dy: bounds.midY - origin.y))
+    }
+
+    @MainActor
+    private func drag(_ start: XCUICoordinate, dx: CGFloat, dy: CGFloat) {
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: dx, dy: dy)))
     }
 
     @MainActor

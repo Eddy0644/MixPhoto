@@ -36,6 +36,54 @@ enum CanvasEditing {
         draft.canvasSize = newSize
     }
 
+    /// Clamp the shared factor before moving the origin so neither axis can shift the center.
+    static func scaledMaskRect(_ rect: CGRect, by factor: CGFloat) -> CGRect {
+        let width = rect.size.width, height = rect.size.height
+        guard width.isFinite, width > 0, height.isFinite, height > 0, factor.isFinite, factor > 0 else { return rect }
+        let range = CollageGeometry.maskSizeRange
+        let lower = max(range.lowerBound / width, range.lowerBound / height)
+        let upper = min(range.upperBound / width, range.upperBound / height)
+        let applied = min(upper, max(lower, factor))
+        guard applied != 1 else { return rect }
+        let newWidth = width * applied, newHeight = height * applied
+        return CGRect(x: rect.midX - newWidth / 2, y: rect.midY - newHeight / 2,
+                      width: newWidth, height: newHeight)
+    }
+
+    /// The delta is in native canvas pixels along screen axes, before undoing the mask's rotation.
+    static func resizedMaskRect(_ rect: CGRect, edge: TransformSelectionGeometry.Handle, delta: CGSize,
+                                canvas: CGSize, angle: Double) -> CGRect {
+        guard canvas.width.isFinite, canvas.width > 0, canvas.height.isFinite, canvas.height > 0,
+              delta.width.isFinite, delta.height.isFinite, angle.isFinite else { return rect }
+        let edgeAxis: (Bool, CGFloat)
+        switch edge {
+        case .edgeLeft: edgeAxis = (true, -1)
+        case .edgeRight: edgeAxis = (true, 1)
+        case .edgeTop: edgeAxis = (false, -1)
+        case .edgeBottom: edgeAxis = (false, 1)
+        default: return rect
+        }
+        let (horizontal, direction) = edgeAxis
+
+        let rotation = CGAffineTransform(rotationAngle: CGFloat(angle))
+        let local = CGPoint(x: delta.width, y: delta.height).applying(rotation.inverted())
+        let motion = horizontal ? local.x : local.y
+        guard motion != 0 else { return rect }
+        let axis = horizontal ? canvas.width : canvas.height
+        let length = horizontal ? rect.size.width : rect.size.height
+        let range = CollageGeometry.maskSizeRange
+        let resized = min(range.upperBound, max(range.lowerBound, length + direction * motion / axis))
+        guard resized != length else { return rect }
+
+        // Half the applied edge motion shifts the center; the opposite edge stays fixed.
+        let shift = direction * (resized - length) * axis / 2
+        let centerDelta = (horizontal ? CGPoint(x: shift, y: 0) : CGPoint(x: 0, y: shift)).applying(rotation)
+        let width = horizontal ? resized : rect.size.width
+        let height = horizontal ? rect.size.height : resized
+        return CGRect(x: rect.midX + centerDelta.x / canvas.width - width / 2,
+                      y: rect.midY + centerDelta.y / canvas.height - height / 2, width: width, height: height)
+    }
+
     private static let minLength: CGFloat = 64
     private static let maxLength: CGFloat = 32_768
 
@@ -67,7 +115,16 @@ struct TransformSelectionGeometry: Equatable {
     enum Handle: String, CaseIterable {
         case topLeft = "top-left", topRight = "top-right"
         case bottomRight = "bottom-right", bottomLeft = "bottom-left"
+        case edgeLeft = "edge-left", edgeRight = "edge-right"
+        case edgeTop = "edge-top", edgeBottom = "edge-bottom"
         case rotation
+
+        var isEdge: Bool {
+            switch self {
+            case .edgeLeft, .edgeRight, .edgeTop, .edgeBottom: return true
+            default: return false
+            }
+        }
 
         var label: String {
             switch self {
@@ -75,6 +132,10 @@ struct TransformSelectionGeometry: Equatable {
             case .topRight: return "右上角缩放"
             case .bottomRight: return "右下角缩放"
             case .bottomLeft: return "左下角缩放"
+            case .edgeLeft: return "左边调整宽度"
+            case .edgeRight: return "右边调整宽度"
+            case .edgeTop: return "上边调整高度"
+            case .edgeBottom: return "下边调整高度"
             case .rotation: return "旋转"
             }
         }
@@ -82,6 +143,7 @@ struct TransformSelectionGeometry: Equatable {
 
     static let touchSize: CGFloat = 44
     private static let rotationClearance: CGFloat = 34
+    private static let handles = Handle.allCases
     let size: CGSize
     private let rotation: CGAffineTransform
 
@@ -99,12 +161,16 @@ struct TransformSelectionGeometry: Equatable {
         case .topRight: point = CGPoint(x: x, y: -y)
         case .bottomRight: point = CGPoint(x: x, y: y)
         case .bottomLeft: point = CGPoint(x: -x, y: y)
+        case .edgeLeft: point = CGPoint(x: -x, y: 0)
+        case .edgeRight: point = CGPoint(x: x, y: 0)
+        case .edgeTop: point = CGPoint(x: 0, y: -y)
+        case .edgeBottom: point = CGPoint(x: 0, y: y)
         case .rotation: point = CGPoint(x: 0, y: y + Self.rotationClearance)
         }
         return point.applying(rotation)
     }
 
-    var lowerEdge: CGPoint { CGPoint(x: 0, y: size.height / 2).applying(rotation) }
+    var lowerEdge: CGPoint { offset(of: .edgeBottom) }
 
     var footprint: CGSize {
         let rotationHandle = offset(of: .rotation)
@@ -114,12 +180,30 @@ struct TransformSelectionGeometry: Equatable {
                       height: max(cornerHeight, abs(rotationHandle.y) * 2) + Self.touchSize)
     }
 
-    func hitsOutline(at offset: CGPoint) -> Bool {
+    func hitHandle(at point: CGPoint, includesEdges: Bool) -> Handle? {
+        let radius = Self.touchSize / 2
+        var nearest: Handle?
+        var bestDistance = CGFloat.infinity
+        for handle in Self.handles where includesEdges || !handle.isEdge {
+            let center = offset(of: handle)
+            let dx = point.x - center.x, dy = point.y - center.y
+            guard abs(dx) <= radius, abs(dy) <= radius else { continue }
+            let distance = dx * dx + dy * dy
+            if distance < bestDistance {
+                nearest = handle
+                bestDistance = distance
+            }
+        }
+        return nearest
+    }
+
+    func hitsBody(at offset: CGPoint, interactionPath: CGPath? = nil) -> Bool {
         let point = offset.applying(rotation.inverted())
-        let x = abs(point.x) - size.width / 2
-        let y = abs(point.y) - size.height / 2
-        let tolerance: CGFloat = 5
-        return max(x, y) <= tolerance && max(x, y) >= -tolerance
+        let distance = max(abs(point.x) - size.width / 2, abs(point.y) - size.height / 2)
+        let rail: CGFloat = 5
+        guard distance <= rail else { return false }
+        // The outline remains interactive outside the optional screen-aligned interior path.
+        return distance >= -rail || (interactionPath?.contains(offset) ?? true)
     }
 
     /// Project the window-space finger displacement onto the corner's outward axis. Using the
@@ -140,16 +224,22 @@ struct TransformSelectionGeometry: Equatable {
     }
 }
 
-/// Place the center in the editor workspace, outside the clipped content. The box owns its rotation;
-/// only the five controls and the thin outline rail receive touches.
+/// Place the center in the editor workspace, outside the clipped content. The native surface
+/// receives touches inside the rotated box and on its visible controls only.
 struct TransformSelectionBox: View {
     let size: CGSize
     let angle: Double
     let tint: Color
     let identifier: String
+    /// Incremental window-space displacement; the editor converts it to native canvas pixels.
+    var onResizeEdge: ((TransformSelectionGeometry.Handle, CGSize) -> Void)? = nil
+    /// Restricts interior hits; path coordinates are relative to the center in unrotated screen axes.
+    var interactionPath: Path? = nil
     let onMove: (CGSize) -> Void
     let onScale: (CGFloat) -> Void
     let onRotate: (Double) -> Void
+    /// Previous/current centroids relative to the current selection center, in unrotated window axes.
+    let onTransform: (CGPoint, CGPoint, CGFloat, Double) -> Void
 
     var body: some View {
         let geometry = TransformSelectionGeometry(size: size, angle: angle)
@@ -169,9 +259,12 @@ private struct TransformSelectionSurface: UIViewRepresentable {
         view.geometry = geometry
         view.tintColor = UIColor(box.tint)
         view.identifier = box.identifier
+        view.onResizeEdge = box.onResizeEdge
+        view.interactionPath = box.interactionPath?.cgPath
         view.onMove = box.onMove
         view.onScale = box.onScale
         view.onRotate = box.onRotate
+        view.onTransform = box.onTransform
     }
 }
 
@@ -183,20 +276,32 @@ private final class SelectionView: UIView {
     var identifier = "" {
         didSet {
             guard oldValue != identifier else { return }
-            for control in controls { control.accessibilityIdentifier = "\(identifier)-\(control.handle.rawValue)" }
+            for (handle, control) in controls { control.accessibilityIdentifier = "\(identifier)-\(handle.rawValue)" }
         }
     }
+    var onResizeEdge: ((Handle, CGSize) -> Void)? {
+        didSet {
+            let hidesEdges = onResizeEdge == nil
+            guard hidesEdges != (oldValue == nil) else { return }
+            for (handle, control) in controls where handle.isEdge { control.isHidden = hidesEdges }
+        }
+    }
+    var interactionPath: CGPath?
     var onMove: (CGSize) -> Void = { _ in }
     var onScale: (CGFloat) -> Void = { _ in }
     var onRotate: (Double) -> Void = { _ in }
+    var onTransform: (CGPoint, CGPoint, CGFloat, Double) -> Void = { _, _, _, _ in }
 
     private let outline = CAShapeLayer()
     private let underlay = CAShapeLayer()
-    private let controls = Handle.allCases.map { SelectionHandleView(handle: $0) }
+    private var controls: [Handle: SelectionHandleView] = [:]
 
     init() {
         super.init(frame: .zero)
+        backgroundColor = .clear
         isOpaque = false
+        isUserInteractionEnabled = true
+        isMultipleTouchEnabled = true
         isAccessibilityElement = false
         underlay.fillColor = nil
         underlay.strokeColor = UIColor.black.withAlphaComponent(0.7).cgColor
@@ -207,13 +312,22 @@ private final class SelectionView: UIView {
         outline.lineJoin = .round
         layer.addSublayer(underlay)
         layer.addSublayer(outline)
-        for control in controls {
+        controls.reserveCapacity(Handle.allCases.count)
+        for handle in Handle.allCases {
+            let control = SelectionHandleView(handle: handle)
+            control.isHidden = handle.isEdge
+            controls[handle] = control
             addSubview(control)
-            let rotates = control.handle == .rotation
             control.adjust = { [weak self] increase in
                 guard let self else { return }
-                if rotates {
+                if handle == .rotation {
                     self.onRotate(increase ? .pi / 36 : -.pi / 36)
+                } else if handle.isEdge {
+                    guard let window = self.window, let resize = self.onResizeEdge else { return }
+                    let center = self.convert(self.selectionCenter, to: window)
+                    let edge = self.convert(self.center(of: handle), to: window)
+                    let step: CGFloat = increase ? 0.2 : -0.2 // 10% of the full width or height.
+                    resize(handle, CGSize(width: (edge.x - center.x) * step, height: (edge.y - center.y) * step))
                 } else {
                     self.onScale(increase ? 1.1 : 1 / 1.1)
                 }
@@ -240,8 +354,8 @@ private final class SelectionView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let side = TransformSelectionGeometry.touchSize
-        for control in controls {
-            let center = center(of: control.handle)
+        for (handle, control) in controls {
+            let center = center(of: handle)
             control.frame = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
         }
         let path = CGMutablePath()
@@ -273,20 +387,10 @@ private final class SelectionView: UIView {
 
     private func hitTarget(at point: CGPoint) -> UIView? {
         guard bounds.contains(point) else { return nil }
-        // Small or steeply rotated boxes can overlap their 44-point targets. Prefer the nearest dot.
-        var nearest: SelectionHandleView?
-        var bestDistance = CGFloat.infinity
-        for control in controls where control.frame.contains(point) {
-            let dx = control.center.x - point.x, dy = control.center.y - point.y
-            let distance = dx * dx + dy * dy
-            if distance < bestDistance {
-                nearest = control
-                bestDistance = distance
-            }
-        }
-        if let nearest { return nearest }
         let offset = CGPoint(x: point.x - bounds.midX, y: point.y - bounds.midY)
-        return geometry.hitsOutline(at: offset) ? self : nil
+        // Small or steeply rotated boxes can overlap their 44-point targets. Prefer the nearest dot.
+        if let handle = geometry.hitHandle(at: offset, includesEdges: onResizeEdge != nil) { return controls[handle] }
+        return geometry.hitsBody(at: offset, interactionPath: interactionPath) ? self : nil
     }
 }
 
@@ -327,67 +431,128 @@ private final class SelectionHandleView: UIView {
 }
 
 private final class SelectionDrag: UIGestureRecognizer {
-    private var touch: UITouch?
+    private struct Sample: Equatable {
+        let first: CGPoint
+        let second: CGPoint?
+    }
+
+    private var primary: UITouch?
+    private var secondary: UITouch?
     private var handle: TransformSelectionGeometry.Handle?
     private weak var sampleWindow: UIWindow?
-    private var previous = CGPoint.zero
+    private var previous: Sample?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard touch == nil, let start = touches.first, let window = view?.window else {
-            for extra in touches { ignore(extra, for: event) }
-            return
+        guard let selection = view as? SelectionView, let window = selection.window else { return }
+        let beginning = primary == nil
+        if beginning {
+            guard let start = touches.min(by: { $0.timestamp < $1.timestamp }) else { return }
+            primary = start
+            handle = (start.view as? SelectionHandleView)?.handle
         }
-        touch = start
-        handle = (start.view as? SelectionHandleView)?.handle
-        sampleWindow = window
-        previous = start.location(in: window)
-        for extra in touches where extra !== start { ignore(extra, for: event) }
-        state = .began
+        var rebase = beginning
+        for touch in touches where touch !== primary {
+            if handle == nil, secondary == nil, touch.view === selection {
+                secondary = touch
+                rebase = true
+            } else {
+                ignore(touch, for: event)
+            }
+        }
+        if rebase { rebaseSample(in: window) }
+        if beginning { state = .began }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let touch, touches.contains(touch) else { return }
-        deliver(touch)
+        if includesTrackedTouch(touches) { deliverMovement() }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let touch, touches.contains(touch) else { return }
-        deliver(touch)
-        state = .ended
+        guard includesTrackedTouch(touches) else { return }
+        deliverMovement()
+        if let secondary, touches.contains(secondary) { self.secondary = nil }
+        if let primary, touches.contains(primary) {
+            self.primary = secondary
+            secondary = nil
+        }
+        if primary == nil {
+            state = .ended
+        } else if let window = view?.window {
+            rebaseSample(in: window)
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let touch, touches.contains(touch) else { return }
-        state = .cancelled
+        if includesTrackedTouch(touches) { state = .cancelled }
     }
 
     override func reset() {
         super.reset()
-        touch = nil
+        primary = nil
+        secondary = nil
         handle = nil
         sampleWindow = nil
+        previous = nil
     }
 
-    private func deliver(_ touch: UITouch) {
-        guard let selection = view as? SelectionView, let window = selection.window else { return }
-        let current = touch.location(in: window)
+    private func includesTrackedTouch(_ touches: Set<UITouch>) -> Bool {
+        if let primary, touches.contains(primary) { return true }
+        if let secondary, touches.contains(secondary) { return true }
+        return false
+    }
+
+    private func sample(in window: UIWindow) -> Sample? {
+        guard let primary else { return nil }
+        return Sample(first: primary.location(in: window), second: secondary?.location(in: window))
+    }
+
+    private func rebaseSample(in window: UIWindow) {
+        sampleWindow = window
+        previous = sample(in: window)
+    }
+
+    private func deliverMovement() {
+        guard let selection = view as? SelectionView, let window = selection.window,
+              let current = sample(in: window) else { return }
         let before = previous
-        previous = current // Always consume the sample, including updates the model clamps.
-        guard sampleWindow === window else { sampleWindow = window; return }
-        guard before != current else { return }
+        let sameWindow = sampleWindow === window
+        // Consume every window-space sample, including updates the model clamps.
+        sampleWindow = window
+        previous = current
+        guard sameWindow, let before, before != current, (before.second == nil) == (current.second == nil) else { return }
         state = .changed
-        if let handle {
+
+        if let oldSecond = before.second, let newSecond = current.second {
+            let old = CGPoint(x: oldSecond.x - before.first.x, y: oldSecond.y - before.first.y)
+            let new = CGPoint(x: newSecond.x - current.first.x, y: newSecond.y - current.first.y)
+            let oldLength = hypot(old.x, old.y), newLength = hypot(new.x, new.y)
             let center = selection.convert(selection.selectionCenter, to: window)
-            if handle == .rotation {
-                let delta = TransformSelectionGeometry.rotationDelta(from: before, to: current, center: center)
-                if delta != 0 { selection.onRotate(delta) }
+            let previousCentroid = CGPoint(x: before.first.x + old.x / 2 - center.x, y: before.first.y + old.y / 2 - center.y)
+            let currentCentroid = CGPoint(x: current.first.x + new.x / 2 - center.x, y: current.first.y + new.y / 2 - center.y)
+            let stableSpan = oldLength > 2 && newLength > 2
+            let scale = stableSpan ? newLength / oldLength : 1
+            let angle = stableSpan ? Double(atan2(old.x * new.y - old.y * new.x, old.x * new.x + old.y * new.y)) : 0
+            selection.onTransform(previousCentroid, currentCentroid, scale, angle)
+            return
+        }
+
+        let delta = CGSize(width: current.first.x - before.first.x, height: current.first.y - before.first.y)
+        if let handle {
+            if handle.isEdge {
+                selection.onResizeEdge?(handle, delta)
             } else {
-                let corner = selection.convert(selection.center(of: handle), to: window)
-                let factor = TransformSelectionGeometry.scaleDelta(from: before, to: current, center: center, corner: corner)
-                if factor != 1 { selection.onScale(factor) }
+                let center = selection.convert(selection.selectionCenter, to: window)
+                if handle == .rotation {
+                    let angle = TransformSelectionGeometry.rotationDelta(from: before.first, to: current.first, center: center)
+                    if angle != 0 { selection.onRotate(angle) }
+                } else {
+                    let corner = selection.convert(selection.center(of: handle), to: window)
+                    let factor = TransformSelectionGeometry.scaleDelta(from: before.first, to: current.first, center: center, corner: corner)
+                    if factor != 1 { selection.onScale(factor) }
+                }
             }
         } else {
-            selection.onMove(CGSize(width: current.x - before.x, height: current.y - before.y))
+            selection.onMove(delta)
         }
     }
 }

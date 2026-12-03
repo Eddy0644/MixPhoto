@@ -140,7 +140,7 @@ struct ExportView: View {
                 Text("\(Int(result.pixelSize.width)) × \(Int(result.pixelSize.height)) 像素")
                     .font(.headline).accessibilityIdentifier("export-dimensions")
                 if result.downscaled {
-                    Text("请求画布 \(Int(draft.canvasSize.width)) × \(Int(draft.canvasSize.height))；为控制内存，导出长边等比缩至 4096 像素。")
+                    Text("原画布 \(Int(draft.canvasSize.width)) × \(Int(draft.canvasSize.height))，导出长边已缩至 4096 像素")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("JPEG 档位", selection: $model.selectedQuality) {
@@ -169,8 +169,6 @@ struct ExportView: View {
                     JPEGZoomView(url: candidate.url)
                         .frame(height: max(240, viewport.size.height - 430))
                         .accessibilityIdentifier("export-preview")
-                    Text("双指缩放、拖动查看实际 JPEG；三档构图与像素尺寸相同。")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             } else if model.generating || !started {
                 Spacer()
@@ -287,9 +285,6 @@ struct MetadataSelectionView: View {
     var body: some View {
         NavigationView {
             Form {
-                Section {
-                    Text("默认不写入照片信息。拍摄时间与 GPS 可分别选择不同照片；每列最多选一项。不会复制设备标识，也不会拼接多个位置。")
-                }
                 Section("全部来源照片") {
                     ScrollView(.horizontal) {
                         VStack(alignment: .leading, spacing: 12) {

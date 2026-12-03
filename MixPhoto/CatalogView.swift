@@ -20,8 +20,6 @@ struct CatalogView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("选择模板后按原图尺寸自动排版，进入编辑器仍可自由调整。")
-                        .font(.subheadline).foregroundStyle(.secondary)
                     Picker("照片数量", selection: $count) {
                         ForEach(2...6, id: \.self) { Text("\($0) 张").tag($0) }
                     }
@@ -295,23 +293,14 @@ private struct MixPhotoSettingsView: View {
                 Section {
                     Toggle("保存后询问删除原图", isOn: $askDelete)
                         .accessibilityIdentifier("settings-ask-delete")
-                } footer: {
-                    Text("默认保留原图。关闭后只跳过询问，绝不会自动删除；保存成功后仍可主动删除本次原图。")
                 }
                 Section {
                     Toggle("导出时询问照片信息", isOn: $askMetadata)
                         .accessibilityIdentifier("settings-ask-metadata")
-                } footer: {
-                    Text("关闭代表不写入照片信息。开启后仍默认不写；只有明确选择某一张源图的拍摄时间或位置才会写入。不会申请定位权限。")
                 }
                 Section {
                     Toggle("自动保存草稿", isOn: $autoSaveDraft)
                         .accessibilityIdentifier("settings-autosave-draft")
-                } footer: {
-                    Text("默认关闭，可以在编辑器中手动保存。开启后会把编辑和所需原图保存到本机，可从首页的草稿列表继续编辑。")
-                }
-                Section("隐私") {
-                    Text("选照片使用系统选择器。模板订阅只下载布局 JSON，不上传照片，不使用 Cookie；保存与删除分别请求相册权限。")
                 }
             }
             .navigationTitle("设置")

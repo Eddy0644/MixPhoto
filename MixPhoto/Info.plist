@@ -6,8 +6,8 @@
 <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
 <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.5</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>1.6</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>NSPhotoLibraryAddUsageDescription</key><string>将您选择的拼图成品保存到照片。</string>
 <key>NSPhotoLibraryUsageDescription</key><string>仅在您选择删除原图时，访问本次选中的照片并请求系统确认删除。拒绝不影响拼图及保存。</string>

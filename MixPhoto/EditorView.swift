@@ -12,6 +12,7 @@ struct EditorView: View {
     @State private var backgroundEditing = false
     @State private var aspectRatio = EditorAspectRatio.original
     @State private var swapping = false
+    @State private var legacyGestureActive = false
     @State private var swapFirstID: UUID?
     @State private var resizingID: UUID?
     @State private var pickerTarget: EditorPhotoTarget?
@@ -165,9 +166,8 @@ struct EditorView: View {
                 }
                 Divider()
                 toolDock
-                if !document.status.isEmpty {
-                    Text(document.status).font(.caption).lineLimit(2).accessibilityIdentifier("draft-status")
-                }
+                Text(document.status).font(.caption).lineLimit(2).frame(height: 32)
+                    .accessibilityIdentifier("draft-status")
             }
         }
     }
@@ -184,8 +184,7 @@ struct EditorView: View {
         let offset = bounded(CGSize(width: origin.width + viewDrag.width, height: origin.height + viewDrag.height))
         return ZStack {
             Color(uiColor: .secondarySystemFill)
-            ZStack(alignment: .topLeading) {
-                backgroundLayer(size: size)
+            backgroundLayer(size: size).overlay(alignment: .topLeading) {
                 ForEach(draft.orderedLayerIDs, id: \.self) { id in
                     layerView(id, canvas: size).allowsHitTesting(!backgroundEditing)
                 }
@@ -195,9 +194,11 @@ struct EditorView: View {
             .clipped()
             .overlay(Rectangle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1).allowsHitTesting(false))
             .overlay {
-                if !navigatingCanvas && !swapping {
-                    if activeTool == .canvas { canvasHandles(size: size) }
-                    else if !backgroundEditing { selectedOutline(canvas: size) }
+                GeometryReader { _ in
+                    if !navigatingCanvas && !swapping {
+                        if activeTool == .canvas { canvasHandles(size: size) }
+                        else if !backgroundEditing { selectedOutline(canvas: size).allowsHitTesting(!legacyGestureActive) }
+                    }
                 }
             }
             .offset(offset)
@@ -216,8 +217,8 @@ struct EditorView: View {
         .clipped()
         .contentShape(Rectangle())
         .overlay(alignment: .bottomLeading) {
-            if swapping || draft.cells.isEmpty && draft.textLayers.isEmpty || navigatingCanvas {
-                Text(navigatingCanvas ? "拖动查看画布，点「返回编辑」调整内容" : swapping ? instructions : "点「蒙版」添加区块，或点 + 添加图层")
+            if swapping {
+                Text(instructions)
                     .font(.caption).padding(8).background(.regularMaterial, in: Capsule()).padding(6)
                     .allowsHitTesting(false)
             }
@@ -225,13 +226,16 @@ struct EditorView: View {
     }
 
     private func backgroundLayer(size: CGSize) -> some View {
-        ZStack {
-            draft.background.color.color
+        draft.background.color.color
+        .frame(width: size.width, height: size.height)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("画布")
+        .accessibilityIdentifier("editor-canvas-frame")
+        .overlay {
             if let photo = draft.background.photo {
                 photoImage(photo, transform: draft.background.transform, size: size)
             }
         }
-        .frame(width: size.width, height: size.height)
         .clipped()
         .contentShape(Rectangle())
         .overlay {
@@ -266,18 +270,17 @@ struct EditorView: View {
         let highlighted = !backgroundEditing && (swapping ? swapFirstID == cell.id : selectedID == cell.id)
         let frame = CollageGeometry.frame(cell: cell, canvas: canvas, gap: draft.gap * canvas.width / draft.canvasSize.width)
         let touchRegion = CGRect(x: -frame.minX, y: -frame.minY, width: canvas.width, height: canvas.height)
-        return ZStack {
+        return Color.clear.frame(width: size.width, height: size.height).overlay {
             if let photo = cell.photo {
                 photoImage(photo, transform: cell.transform, size: size)
             } else {
                 MaskOutline(shape: cell.shape).fill(Color.secondary.opacity(0.10))
-                Image(systemName: "photo.badge.plus")
-                    .font(.system(size: max(12, min(28, min(size.width, size.height) / 3))))
+                Text("未填充")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
             }
         }
-        .frame(width: size.width, height: size.height)
         .clipShape(MaskOutline(shape: cell.shape))
         .contentShape(MaskOutline(shape: cell.shape))
         .overlay {
@@ -287,18 +290,16 @@ struct EditorView: View {
         }
         .overlay {
             EditorTouchSurface(shape: cell.shape, additionalTouchRegion: touchRegion, onBegin: {
+                legacyGestureActive = true
                 if !swapping && !backgroundEditing { selectedID = cell.id }
             }, onUpdate: { update in
                 guard !swapping, !backgroundEditing, resizingID == nil, let current = cellIndex(cell.id) else { return }
                 if activeTool != .photo {
-                    var rect = draft.cells[current].rect
+                    var rect = CanvasEditing.scaledMaskRect(draft.cells[current].rect, by: CGFloat(update.scale))
                     let delta = rotated(CGSize(width: update.current.x - update.previous.x,
                                                height: update.current.y - update.previous.y), by: cell.angle)
                     rect.origin.x += delta.width / canvas.width
                     rect.origin.y += delta.height / canvas.height
-                    let center = CGPoint(x: rect.midX, y: rect.midY)
-                    rect.size.width *= update.scale; rect.size.height *= update.scale
-                    rect.origin = CGPoint(x: center.x - rect.width / 2, y: center.y - rect.height / 2)
                     draft.cells[current].angle = normalizedAngle(cell.angle + update.rotation)
                     setMaskRect(rect, id: cell.id)
                 } else if draft.cells[current].photo != nil {
@@ -328,8 +329,8 @@ struct EditorView: View {
         } else if let layer = draft.imageLayers.first(where: { $0.id == id }) {
             let size = CGSize(width: layer.size.width * canvas.width / draft.canvasSize.width,
                               height: layer.size.height * canvas.height / draft.canvasSize.height)
-            Image(uiImage: layer.photo.thumbnail).resizable()
-                .frame(width: size.width, height: size.height)
+            Color.clear.frame(width: size.width, height: size.height)
+                .overlay { Image(uiImage: layer.photo.thumbnail).resizable().frame(width: size.width, height: size.height) }
                 .overlay(layerTouch(id, size: size, angle: layer.angle, canvas: canvas))
                 .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
                 .accessibilityLabel("图片图层").accessibilityIdentifier("imageLayer-\(id.uuidString)")
@@ -350,7 +351,7 @@ struct EditorView: View {
     }
 
     private func layerTouch(_ id: UUID, size: CGSize, angle: Double, canvas: CGSize) -> some View {
-        EditorTouchSurface(shape: .rectangle, onBegin: { selectedID = id }, onUpdate: { update in
+        EditorTouchSurface(shape: .rectangle, onBegin: { legacyGestureActive = true; selectedID = id }, onUpdate: { update in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let old = CGSize(width: update.previous.x - center.x, height: update.previous.y - center.y)
             let turned = rotated(old, by: update.rotation)
@@ -359,7 +360,7 @@ struct EditorView: View {
             moveLayer(id, by: rotated(local, by: angle), canvas: canvas)
             scaleLayer(id, by: update.scale)
             rotateLayer(id, by: update.rotation)
-        }, onEnd: { _ in })
+        }, onEnd: { _ in finishGesture() })
     }
 
     private struct SelectionFrame {
@@ -396,24 +397,42 @@ struct EditorView: View {
         return nil
     }
 
+    private func selectionInteractionPath(_ id: UUID, center: CGPoint, canvas: CGSize) -> Path? {
+        guard let index = cellIndex(id) else { return nil }
+        let cell = draft.cells[index]
+        let frame = CollageGeometry.frame(cell: cell, canvas: canvas, gap: draft.gap * canvas.width / draft.canvasSize.width)
+        return cell.shape.path(in: frame)
+            .applying(CollageGeometry.rotation(around: CGPoint(x: frame.midX, y: frame.midY), by: cell.angle))
+            .applying(CGAffineTransform(translationX: -center.x, y: -center.y))
+    }
+
     @ViewBuilder private func selectedOutline(canvas: CGSize) -> some View {
         if let id = selectedID, let frame = selectionFrame(canvas: canvas) {
             let isMask = cellIndex(id) != nil && !frame.photo
             TransformSelectionBox(size: frame.size, angle: frame.angle, tint: isMask ? .cyan : .white,
                                   identifier: frame.photo ? "photo-selection" : isMask ? "mask-selection-box" : "layer-selection",
+                                  onResizeEdge: isMask ? { edge, delta in
+                                      resizeMaskEdge(id, edge: edge, delta: delta, canvas: canvas)
+                                  } : nil,
+                                  interactionPath: selectionInteractionPath(id, center: frame.center, canvas: canvas),
                                   onMove: { delta in moveSelection(id, by: delta, canvas: canvas) },
                                   onScale: { factor in scaleSelection(id, by: factor) },
-                                  onRotate: { delta in rotateSelection(id, by: delta) })
+                                  onRotate: { delta in rotateSelection(id, by: delta) },
+                                  onTransform: { previous, current, scale, rotation in
+                                      transformSelection(id, previous: previous, current: current,
+                                                         scale: scale, rotation: rotation, canvas: canvas)
+                                  })
                 .position(frame.center)
-            VStack(spacing: 4) {
-                Text(frame.photo ? "照片 · 白框为原图范围" : isMask ? "蒙版 · 蓝框" : "图层 · 白框")
+            if isMask, let index = cellIndex(id) {
+                Text("蒙版 \(index + 1)")
                     .font(.caption2).padding(4).background(.regularMaterial, in: Capsule())
-                if let layer = draft.textLayers.first(where: { $0.id == id }) {
-                    Button("编辑文字") { textComposer = layer }
-                        .buttonStyle(.borderedProminent).accessibilityIdentifier("text-edit")
-                }
+                    .position(x: min(canvas.width - 65, max(65, frame.center.x)), y: max(18, frame.center.y - frame.size.height / 2 - 30))
+                    .allowsHitTesting(false)
+            } else if let layer = draft.textLayers.first(where: { $0.id == id }) {
+                Button("编辑文字") { textComposer = layer }
+                    .buttonStyle(.borderedProminent).accessibilityIdentifier("text-edit")
+                    .position(x: min(canvas.width - 65, max(65, frame.center.x)), y: max(18, frame.center.y - frame.size.height / 2 - 30))
             }
-            .position(x: min(canvas.width - 65, max(65, frame.center.x)), y: max(18, frame.center.y - frame.size.height / 2 - 30))
         }
     }
 
@@ -443,11 +462,7 @@ struct EditorView: View {
                 value.zoom *= Double(factor)
                 setTransform(value, for: .cell(id))
             } else {
-                var rect = draft.cells[index].rect
-                let center = CGPoint(x: rect.midX, y: rect.midY)
-                rect.size.width *= factor; rect.size.height *= factor
-                rect.origin = CGPoint(x: center.x - rect.width / 2, y: center.y - rect.height / 2)
-                setMaskRect(rect, id: id)
+                setMaskRect(CanvasEditing.scaledMaskRect(draft.cells[index].rect, by: factor), id: id)
             }
         } else { scaleLayer(id, by: Double(factor)) }
     }
@@ -463,6 +478,70 @@ struct EditorView: View {
                 setMaskRect(draft.cells[index].rect, id: id)
             }
         } else { rotateLayer(id, by: delta) }
+    }
+
+    private func resizeMaskEdge(_ id: UUID, edge: TransformSelectionGeometry.Handle, delta: CGSize, canvas: CGSize) {
+        guard let index = cellIndex(id) else { return }
+        let cell = draft.cells[index]
+        let nativeDelta = CGSize(width: delta.width * draft.canvasSize.width / canvas.width,
+                                 height: delta.height * draft.canvasSize.height / canvas.height)
+        setMaskRect(CanvasEditing.resizedMaskRect(cell.rect, edge: edge, delta: nativeDelta,
+                                                  canvas: draft.canvasSize, angle: cell.angle), id: id)
+    }
+
+    private func transformSelection(_ id: UUID, previous: CGPoint, current: CGPoint,
+                                    scale: CGFloat, rotation: Double, canvas: CGSize) {
+        guard scale.isFinite, scale > 0, rotation.isFinite else { return }
+        let turned = rotated(CGSize(width: previous.x, height: previous.y), by: rotation)
+        func translation(_ appliedScale: CGFloat) -> CGSize {
+            CGSize(width: current.x - turned.width * appliedScale,
+                   height: current.y - turned.height * appliedScale)
+        }
+        func moved(_ center: CGPoint, by delta: CGSize) -> CGPoint {
+            CGPoint(x: min(1, max(0, center.x + delta.width / canvas.width)),
+                    y: min(1, max(0, center.y + delta.height / canvas.height)))
+        }
+        var edited = draft
+        if let index = cellIndex(id) {
+            var cell = edited.cells[index]
+            if activeTool == .photo, cell.photo != nil {
+                var value = cell.transform
+                value.zoom = min(8, max(0.1, value.zoom * Double(scale)))
+                let delta = rotated(translation(CGFloat(value.zoom / cell.transform.zoom)), by: -cell.angle)
+                let frame = CollageGeometry.frame(cell: cell, canvas: canvas, gap: draft.gap * canvas.width / draft.canvasSize.width)
+                value.angle = normalizedAngle(value.angle + rotation)
+                value.offset.width += delta.width / frame.width
+                value.offset.height += delta.height / frame.height
+                cell.transform = boundedPhotoTransform(value, cell: cell)
+            } else {
+                var rect = CanvasEditing.scaledMaskRect(cell.rect, by: scale)
+                let delta = translation(rect.width / cell.rect.width)
+                rect.origin.x += delta.width / canvas.width
+                rect.origin.y += delta.height / canvas.height
+                cell.angle = normalizedAngle(cell.angle + rotation)
+                cell.rect = CollageGeometry.boundedMaskRect(rect, shape: cell.shape, canvas: draft.canvasSize,
+                                                            gap: draft.gap, angle: cell.angle)
+                cell.transform = boundedPhotoTransform(cell.transform, cell: cell)
+            }
+            edited.cells[index] = cell
+        } else if let index = edited.imageLayers.firstIndex(where: { $0.id == id }) {
+            var layer = edited.imageLayers[index]
+            let edge = max(layer.size.width, layer.size.height)
+            let appliedScale = min(32768, max(16, edge * scale)) / edge
+            layer.size.width *= appliedScale
+            layer.size.height *= appliedScale
+            layer.angle = normalizedAngle(layer.angle + rotation)
+            layer.center = moved(layer.center, by: translation(appliedScale))
+            edited.imageLayers[index] = layer
+        } else if let index = edited.textLayers.firstIndex(where: { $0.id == id }) {
+            var layer = edited.textLayers[index]
+            let nextScale = min(16, max(0.1, layer.scale * Double(scale)))
+            layer.center = moved(layer.center, by: translation(CGFloat(nextScale / layer.scale)))
+            layer.scale = nextScale
+            layer.angle = normalizedAngle(layer.angle + rotation)
+            edited.textLayers[index] = layer
+        } else { return }
+        draft = edited
     }
 
     private func moveLayer(_ id: UUID, by delta: CGSize, canvas: CGSize) {
@@ -590,7 +669,7 @@ struct EditorView: View {
     private var selectionControls: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(backgroundEditing ? "背景照片" : selectedIndex.map { "第 \($0 + 1) 个蒙版" } ?? "未选择蒙版")
+                Text(backgroundEditing ? "背景照片" : selectedIndex.map { "蒙版 \($0 + 1)" } ?? "未选择蒙版")
                     .font(.headline)
                 Spacer()
                 Button {
@@ -611,7 +690,7 @@ struct EditorView: View {
                     if let id { selectCell(id) }
                 })) {
                     ForEach(Array(draft.cells.enumerated()), id: \.element.id) { index, cell in
-                        Text("第 \(index + 1) 个\(cell.photo == nil ? "（空）" : "")").tag(Optional(cell.id))
+                        Text("蒙版 \(index + 1)\(cell.photo == nil ? "（未填充）" : "")").tag(Optional(cell.id))
                     }
                 }
                 .pickerStyle(.menu)
@@ -674,8 +753,6 @@ struct EditorView: View {
                 Label(backgroundEditing ? "复位背景照片" : "复位当前照片", systemImage: "arrow.counterclockwise")
             }
             .accessibilityIdentifier("reset")
-            Text("照片可部分移出蒙版、缩小或旋转；始终保留可找回的可见区域。缩放范围为 0.1–8×，完整显示 / 填满决定 1× 基准。")
-                .font(.caption).foregroundStyle(.secondary)
         }
         .disabled(swapping)
     }
@@ -801,8 +878,6 @@ struct EditorView: View {
                                                bottom: -draft.canvasSize.height * 0.05, right: -draft.canvasSize.width * 0.05))
                 }.accessibilityIdentifier("canvas-shrink")
             }.buttonStyle(.bordered)
-            Text("拖动画布四边的蓝色手柄增减留白；图片和文字保持原有像素大小。")
-                .font(.caption).foregroundStyle(.secondary)
             TextField("作品名称", text: $document.draft.title)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("canvas-title")
@@ -821,8 +896,6 @@ struct EditorView: View {
                 draft.gap = CGFloat(value)
             }), range: 0...max(100, max(Double(draft.gap), Double(min(draft.canvasSize.width, draft.canvasSize.height) * 0.1))),
                             display: String(format: "%.0f 像素", Double(draft.gap)), identifier: "gap-slider")
-            Text("更改画布不会重置蒙版或照片。导出最长边超过 4096 像素时会等比缩小。")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -937,14 +1010,10 @@ struct EditorView: View {
     private var activeTransform: PhotoTransform { activeTarget.flatMap { transform(for: $0) } ?? PhotoTransform() }
 
     private var instructions: String {
-        if swapping {
-            if let id = swapFirstID, let index = cellIndex(id) {
-                return "已选第 \(index + 1) 格，请轻点另一格；再次轻点可取消选择"
-            }
-            return "请依次轻点要交换的两格照片"
+        if let id = swapFirstID, let index = cellIndex(id) {
+            return "已选蒙版 \(index + 1)，选择另一张照片"
         }
-        if activeTool != .photo { return "蒙版模式：拖动移动 · 四角缩放 · 圆形手柄旋转" }
-        return backgroundEditing ? "正在调整背景：拖动平移 · 双指缩放和旋转" : "照片模式：轻点选择 · 拖动平移 · 双指缩放和旋转"
+        return "选择要交换的两张照片"
     }
 
     private func transform(for target: EditorPhotoTarget) -> PhotoTransform? {
@@ -955,6 +1024,14 @@ struct EditorView: View {
         }
     }
 
+    private func boundedPhotoTransform(_ value: PhotoTransform, cell: CollageCell) -> PhotoTransform {
+        guard let photo = cell.photo else { return value }
+        let frame = CollageGeometry.frame(cell: cell, canvas: draft.canvasSize, gap: draft.gap)
+        let visible = CGRect(x: -frame.minX, y: -frame.minY, width: draft.canvasSize.width, height: draft.canvasSize.height)
+        return CollageGeometry.boundedTransform(value, source: photo.pixelSize, cell: frame.size,
+                                                shape: cell.shape, visibleRect: visible, maskAngle: cell.angle)
+    }
+
     private func setTransform(_ value: PhotoTransform, for target: EditorPhotoTarget) {
         guard value.zoom.isFinite, value.angle.isFinite,
               value.offset.width.isFinite, value.offset.height.isFinite else { return }
@@ -963,13 +1040,8 @@ struct EditorView: View {
             guard let photo = draft.background.photo else { return }
             draft.background.transform = CollageGeometry.boundedTransform(value, source: photo.pixelSize, cell: draft.canvasSize)
         case .cell(let id):
-            guard let index = cellIndex(id), let photo = draft.cells[index].photo else { return }
-            let cell = draft.cells[index]
-            let frame = CollageGeometry.frame(cell: cell, canvas: draft.canvasSize, gap: draft.gap)
-            let visible = CGRect(x: -frame.minX, y: -frame.minY, width: draft.canvasSize.width, height: draft.canvasSize.height)
-            draft.cells[index].transform = CollageGeometry.boundedTransform(value, source: photo.pixelSize,
-                                                                           cell: frame.size, shape: cell.shape, visibleRect: visible,
-                                                                           maskAngle: cell.angle)
+            guard let index = cellIndex(id), draft.cells[index].photo != nil else { return }
+            draft.cells[index].transform = boundedPhotoTransform(value, cell: draft.cells[index])
         case .image, .newImage: break
         }
     }
@@ -1035,6 +1107,7 @@ struct EditorView: View {
 
     private func finishGesture() {
         resizingID = nil
+        legacyGestureActive = false
     }
 
     private func addMask(shape: MaskShape) {

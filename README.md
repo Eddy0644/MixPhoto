@@ -2,6 +2,13 @@
 
 iOS 15+ 的本地拼图工具，支持 iPhone 和 iPad。包名 `moe.eddy.mixphoto`。
 
+## 1.6 手势修正
+
+- 蒙版、照片、文字和独立图片的选框内直接拖动平移，双指缩放与旋转；原生手势覆盖选框内部，不再依赖透明选框后的事件穿透。
+- 照片放大不改变画布、蒙版的布局尺寸；等比缩放达到蒙版尺寸上限时保持中心不变，草稿状态更新不挤动画布。
+- 蒙版四边中点手柄独立调节宽、高，对边保持不动；四角仍保持长宽比，旋转手柄不变。
+- 清理编辑器、首页、设置和照片信息表的冗余说明；选中蒙版显示序号，空蒙版显示「未填充」。
+
 ## 1.5 图层与草稿
 
 - 选中「照片」工具时，白框显示所选原图的真实范围（不受蒙版裁剪）；其他工具下蓝框调整蒙版本身。按住内容或框边平移，四角缩放，框外圆形手柄旋转。照片旋转、水平与垂直平移各有归零按钮。「选择照片」直接进入系统相册。
@@ -86,7 +93,7 @@ HTTPS 订阅文件包含多个完整模板：
 
 工程直接使用 Xcode 16.4，无第三方库或工程生成器。共享 scheme：`MixPhoto`。
 
-公开 GitHub Actions 使用标准 `macos-15` runner。工作流先以 iOS 15.0 部署目标编译，在 iOS 18.5 模拟器验证真实系统选图、取消/重选、手势、图层、草稿、EXIF 抽屉和保存流程；再构建 Release arm64 未签名真机包 `MixPhoto-1.5-iOS15.ipa`。同名 unsigned 工件包含 IPA 与 SHA-256；`Verification` 包含测试结果及截图。
+公开 GitHub Actions 使用标准 `macos-15` runner。工作流先以 iOS 15.0 部署目标编译，在 iOS 18.5 模拟器验证真实系统选图、取消/重选、手势、图层、草稿、EXIF 抽屉和保存流程；再构建 Release arm64 未签名真机包 `MixPhoto-1.6-iOS15.ipa`。同名 unsigned 工件包含 IPA 与 SHA-256；`Verification` 包含测试结果及截图。
 
 ```sh
 # macOS / Xcode 16.4
@@ -96,8 +103,8 @@ xcodebuild test -project MixPhoto.xcodeproj -scheme MixPhoto \
   -only-testing:MixPhotoTests CODE_SIGNING_ALLOWED=NO
 
 # 下载后验证；Linux 也可执行
-sha256sum -c MixPhoto-1.5-iOS15.ipa.sha256
-python3 scripts/verify_ipa.py MixPhoto-1.5-iOS15.ipa
+sha256sum -c MixPhoto-1.6-iOS15.ipa.sha256
+python3 scripts/verify_ipa.py MixPhoto-1.6-iOS15.ipa
 ```
 
 UI 测试需要新建模拟器并导入脚本生成的两张测试图片，完整准备命令见 `.github/workflows/build.yml`。测试照片都是生成的图案，不包含个人图片。

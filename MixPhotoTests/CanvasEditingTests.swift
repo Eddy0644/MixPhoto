@@ -87,6 +87,84 @@ final class CanvasEditingTests: XCTestCase {
         XCTAssertEqual(CollageTextRenderer.size(of: draft.textLayers[0], canvasSize: draft.canvasSize), textSize)
     }
 
+    func testMaskScalingAtEitherLimitKeepsCenterAndAspectAndReversesImmediately() {
+        let original = CGRect(x: 0.15, y: 0.25, width: 0.6, height: 0.2)
+        let largest = CanvasEditing.scaledMaskRect(original, by: 100)
+        XCTAssertEqual(largest.width, 2, accuracy: 0.000001)
+        let atLargest = CanvasEditing.scaledMaskRect(largest, by: 1.2)
+        XCTAssertEqual(atLargest.width, 2, accuracy: 0.000001)
+        let shrinking = CanvasEditing.scaledMaskRect(atLargest, by: 0.99)
+        XCTAssertEqual(shrinking.width, 1.98, accuracy: 0.000001)
+
+        let smallest = CanvasEditing.scaledMaskRect(original, by: 0.001)
+        XCTAssertEqual(smallest.height, 0.04, accuracy: 0.000001)
+        let atSmallest = CanvasEditing.scaledMaskRect(smallest, by: 0.9)
+        XCTAssertEqual(atSmallest.height, 0.04, accuracy: 0.000001)
+        let growing = CanvasEditing.scaledMaskRect(atSmallest, by: 1.1)
+        XCTAssertEqual(growing.height, 0.044, accuracy: 0.000001)
+
+        for rect in [largest, atLargest, shrinking, smallest, atSmallest, growing] {
+            assertPoint(CGPoint(x: rect.midX, y: rect.midY), equals: CGPoint(x: original.midX, y: original.midY))
+            XCTAssertEqual(rect.width / rect.height, original.width / original.height, accuracy: 0.000001)
+        }
+    }
+
+    func testMaskEdgeResizeChangesOneDimensionAndKeepsTheOppositeEdgeFixed() {
+        typealias Handle = TransformSelectionGeometry.Handle
+        let original = CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.375)
+        let canvas = CGSize(width: 600, height: 400)
+        // Include tangential motion, which must not affect the result, for every moved edge.
+        let cases: [(dragged: Handle, fixed: Handle, delta: CGPoint, normal: CGPoint, size: CGSize)] = [
+            (.edgeLeft, .edgeRight, CGPoint(x: -30, y: 17), CGPoint(x: -30, y: 0), CGSize(width: 0.55, height: 0.375)),
+            (.edgeRight, .edgeLeft, CGPoint(x: 30, y: 17), CGPoint(x: 30, y: 0), CGSize(width: 0.55, height: 0.375)),
+            (.edgeTop, .edgeBottom, CGPoint(x: 17, y: -20), CGPoint(x: 0, y: -20), CGSize(width: 0.5, height: 0.425)),
+            (.edgeBottom, .edgeTop, CGPoint(x: 17, y: 20), CGPoint(x: 0, y: 20), CGSize(width: 0.5, height: 0.425)),
+        ]
+        for angle in [0, Double.pi / 3] {
+            let rotation = CGAffineTransform(rotationAngle: CGFloat(angle))
+            func midpoint(of edge: Handle, in rect: CGRect) -> CGPoint {
+                let geometry = TransformSelectionGeometry(size: CGSize(width: rect.width * canvas.width,
+                                                                        height: rect.height * canvas.height), angle: angle)
+                let offset = geometry.offset(of: edge)
+                return CGPoint(x: rect.midX * canvas.width + offset.x, y: rect.midY * canvas.height + offset.y)
+            }
+
+            for test in cases {
+                let delta = test.delta.applying(rotation)
+                let result = CanvasEditing.resizedMaskRect(original, edge: test.dragged,
+                                                           delta: CGSize(width: delta.x, height: delta.y), canvas: canvas, angle: angle)
+                XCTAssertEqual(result.width, test.size.width, accuracy: 0.000001)
+                XCTAssertEqual(result.height, test.size.height, accuracy: 0.000001)
+                assertPoint(midpoint(of: test.fixed, in: result), equals: midpoint(of: test.fixed, in: original))
+                let before = midpoint(of: test.dragged, in: original)
+                let motion = test.normal.applying(rotation)
+                assertPoint(midpoint(of: test.dragged, in: result), equals: CGPoint(x: before.x + motion.x, y: before.y + motion.y))
+            }
+        }
+    }
+
+    func testMaskEdgeResizeStopsAtLimitsWithoutDisplacingTheFixedEdge() {
+        let original = CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.375)
+        let canvas = CGSize(width: 600, height: 400)
+        let largest = CanvasEditing.resizedMaskRect(original, edge: .edgeLeft, delta: CGSize(width: -2000, height: 0),
+                                                    canvas: canvas, angle: 0)
+        XCTAssertEqual(largest.width, 2, accuracy: 0.000001)
+        XCTAssertEqual(largest.maxX, original.maxX, accuracy: 0.000001)
+        let shrinking = CanvasEditing.resizedMaskRect(largest, edge: .edgeLeft, delta: CGSize(width: 12, height: 0),
+                                                      canvas: canvas, angle: 0)
+        XCTAssertEqual(shrinking.width, 1.98, accuracy: 0.000001)
+        XCTAssertEqual(shrinking.maxX, original.maxX, accuracy: 0.000001)
+
+        let smallest = CanvasEditing.resizedMaskRect(original, edge: .edgeBottom, delta: CGSize(width: 0, height: -2000),
+                                                     canvas: canvas, angle: 0)
+        XCTAssertEqual(smallest.height, 0.04, accuracy: 0.000001)
+        XCTAssertEqual(smallest.minY, original.minY, accuracy: 0.000001)
+        let growing = CanvasEditing.resizedMaskRect(smallest, edge: .edgeBottom, delta: CGSize(width: 0, height: 20),
+                                                    canvas: canvas, angle: 0)
+        XCTAssertEqual(growing.height, 0.09, accuracy: 0.000001)
+        XCTAssertEqual(growing.minY, original.minY, accuracy: 0.000001)
+    }
+
     func testRotatedCornerPositionsAndLowerHandleFootprint() {
         let geometry = TransformSelectionGeometry(size: CGSize(width: 160, height: 100), angle: .pi / 2)
         assertPoint(geometry.offset(of: .topLeft), equals: CGPoint(x: 50, y: -80))
@@ -97,15 +175,55 @@ final class CanvasEditingTests: XCTestCase {
         assertPoint(geometry.offset(of: .rotation), equals: CGPoint(x: -84, y: 0))
         XCTAssertEqual(geometry.footprint.width, 212, accuracy: 0.000001)
         XCTAssertEqual(geometry.footprint.height, 204, accuracy: 0.000001)
-        XCTAssertTrue(geometry.hitsOutline(at: geometry.lowerEdge))
-        XCTAssertFalse(geometry.hitsOutline(at: .zero))
-        XCTAssertFalse(geometry.hitsOutline(at: CGPoint(x: 80, y: 0)))
+        XCTAssertTrue(geometry.hitsBody(at: geometry.lowerEdge))
+        XCTAssertTrue(geometry.hitsBody(at: .zero))
+        XCTAssertFalse(geometry.hitsBody(at: CGPoint(x: 80, y: 0)))
+    }
+
+    func testRotatedEdgeHandlesHitOnlyWhenVisibleAndNearest() {
+        typealias Handle = TransformSelectionGeometry.Handle
+        let geometry = TransformSelectionGeometry(size: CGSize(width: 80, height: 60), angle: .pi / 2)
+        let expected: [(Handle, CGPoint)] = [
+            (.edgeLeft, CGPoint(x: 0, y: -40)), (.edgeRight, CGPoint(x: 0, y: 40)),
+            (.edgeTop, CGPoint(x: 30, y: 0)), (.edgeBottom, CGPoint(x: -30, y: 0)),
+        ]
+        for (handle, point) in expected {
+            assertPoint(geometry.offset(of: handle), equals: point)
+            XCTAssertEqual(geometry.hitHandle(at: point, includesEdges: true), handle)
+            XCTAssertNil(geometry.hitHandle(at: point, includesEdges: false))
+        }
+        let nearEdge = CGPoint(x: 12, y: -40), nearCorner = CGPoint(x: 18, y: -40)
+        XCTAssertEqual(geometry.hitHandle(at: nearEdge, includesEdges: true), .edgeLeft)
+        XCTAssertEqual(geometry.hitHandle(at: nearCorner, includesEdges: true), .topLeft)
+        XCTAssertEqual(geometry.hitHandle(at: nearEdge, includesEdges: false), .topLeft)
+    }
+
+    func testRotatedBodyDoesNotClaimTheWholeSelectionFootprint() {
+        let geometry = TransformSelectionGeometry(size: CGSize(width: 100, height: 60), angle: .pi / 4)
+        let outside = CGPoint(x: 46, y: -46)
+        XCTAssertLessThan(abs(outside.x), geometry.footprint.width / 2)
+        XCTAssertLessThan(abs(outside.y), geometry.footprint.height / 2)
+        XCTAssertTrue(geometry.hitsBody(at: .zero))
+        XCTAssertFalse(geometry.hitsBody(at: outside))
+        XCTAssertNil(geometry.hitHandle(at: outside, includesEdges: true))
+    }
+
+    func testSelectionInteriorPathUsesScreenAxesAndDoesNotRestrictOutline() {
+        let geometry = TransformSelectionGeometry(size: CGSize(width: 120, height: 100), angle: .pi / 2)
+        let path = CGPath(ellipseIn: CGRect(x: 7, y: 17, width: 16, height: 16), transform: nil)
+        XCTAssertTrue(geometry.hitsBody(at: CGPoint(x: 15, y: 25), interactionPath: path))
+        XCTAssertFalse(geometry.hitsBody(at: CGPoint(x: -25, y: 15), interactionPath: path))
+        XCTAssertFalse(geometry.hitsBody(at: .zero, interactionPath: path))
+        XCTAssertTrue(geometry.hitsBody(at: geometry.lowerEdge, interactionPath: path))
+
+        let widerPath = CGPath(rect: CGRect(x: -100, y: -100, width: 200, height: 200), transform: nil)
+        XCTAssertFalse(geometry.hitsBody(at: CGPoint(x: 60, y: 0), interactionPath: widerPath))
     }
 
     func testEveryRotatedCornerScalesAboutTheWindowCenter() {
         let center = CGPoint(x: 263, y: 417)
         let geometry = TransformSelectionGeometry(size: CGSize(width: 120, height: 80), angle: .pi / 3)
-        for handle in TransformSelectionGeometry.Handle.allCases where handle != .rotation {
+        for handle in TransformSelectionGeometry.Handle.allCases where handle != .rotation && !handle.isEdge {
             let vector = geometry.offset(of: handle)
             let corner = CGPoint(x: center.x + vector.x, y: center.y + vector.y)
             let previous = CGPoint(x: corner.x + 10, y: corner.y - 8)
