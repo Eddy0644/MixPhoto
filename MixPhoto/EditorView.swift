@@ -401,7 +401,7 @@ struct EditorView: View {
         guard let index = cellIndex(id) else { return nil }
         let cell = draft.cells[index]
         let frame = CollageGeometry.frame(cell: cell, canvas: canvas, gap: draft.gap * canvas.width / draft.canvasSize.width)
-        return cell.shape.path(in: frame)
+        return Path(cell.shape.path(in: frame))
             .applying(CollageGeometry.rotation(around: CGPoint(x: frame.midX, y: frame.midY), by: cell.angle))
             .applying(CGAffineTransform(translationX: -center.x, y: -center.y))
     }
