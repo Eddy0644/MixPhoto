@@ -1198,17 +1198,25 @@ private enum EditorPhotoTarget: Hashable, Identifiable {
 private struct CanvasBackgroundView: UIViewRepresentable {
     let color: UIColor
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> CanvasBackgroundSurface {
+        let view = CanvasBackgroundSurface()
         view.isUserInteractionEnabled = false
         view.isAccessibilityElement = true
+        view.accessibilityTraits = .image
         view.accessibilityLabel = "画布"
         view.accessibilityIdentifier = "editor-canvas-frame"
         return view
     }
 
-    func updateUIView(_ view: UIView, context: Context) {
+    func updateUIView(_ view: CanvasBackgroundSurface, context: Context) {
         view.backgroundColor = color
+    }
+}
+
+private final class CanvasBackgroundSurface: UIView {
+    override var accessibilityFrame: CGRect {
+        get { UIAccessibility.convertToScreenCoordinates(bounds, in: self) }
+        set { super.accessibilityFrame = newValue }
     }
 }
 

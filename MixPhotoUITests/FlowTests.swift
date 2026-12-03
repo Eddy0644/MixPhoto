@@ -277,7 +277,7 @@ final class FlowTests: XCTestCase {
 
     @MainActor
     private func exerciseMaskedPhotoGestures(_ app: XCUIApplication, mask: XCUIElement) throws {
-        let canvas = element("editor-canvas-frame", in: app)
+        let canvas = app.images["editor-canvas-frame"]
         app.buttons["inspector-close"].tap()
         XCTAssertTrue(canvas.exists)
         for edge in ["left", "right", "top", "bottom"] {
@@ -293,7 +293,7 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(movedPhoto.width, originalPhoto.width, accuracy: 1)
         XCTAssertEqual(movedPhoto.height, originalPhoto.height, accuracy: 1)
         XCTAssertEqual(mask.frame, originalMask)
-        XCTAssertEqual(canvas.frame, originalCanvas)
+        XCTAssertEqual(canvas.frame, originalCanvas, app.debugDescription)
 
         app.buttons["tool-photo"].tap()
         app.buttons["precision-toggle"].tap()
@@ -312,7 +312,7 @@ final class FlowTests: XCTestCase {
             let actual = try XCTUnwrap(Double(display.replacingOccurrences(of: "×", with: "")))
             XCTAssertEqual(actual, expected)
             XCTAssertEqual(mask.frame, fixedMask, "Mask moved or resized at \(actual)×")
-            XCTAssertEqual(canvas.frame, fixedCanvas, "Canvas moved or resized at \(actual)×")
+            XCTAssertEqual(canvas.frame, fixedCanvas, "Canvas moved or resized at \(actual)×\n\(app.debugDescription)")
             if expected == 2 {
                 let enlarged = selectionBounds("photo-selection", in: app)
                 XCTAssertEqual(enlarged.width, basePhoto.width * 2, accuracy: 2)
