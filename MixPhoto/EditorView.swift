@@ -226,7 +226,7 @@ struct EditorView: View {
     }
 
     private func backgroundLayer(size: CGSize) -> some View {
-        CanvasBackground(color: UIColor(draft.background.color.color))
+        CanvasBackgroundView(color: UIColor(draft.background.color.color))
         .frame(width: size.width, height: size.height)
         .overlay {
             if let photo = draft.background.photo {
@@ -1195,7 +1195,7 @@ private enum EditorPhotoTarget: Hashable, Identifiable {
     var id: Self { self }
 }
 
-private struct CanvasBackground: UIViewRepresentable {
+private struct CanvasBackgroundView: UIViewRepresentable {
     let color: UIColor
 
     func makeUIView(context: Context) -> UIView {
