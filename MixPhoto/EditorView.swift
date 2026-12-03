@@ -226,11 +226,8 @@ struct EditorView: View {
     }
 
     private func backgroundLayer(size: CGSize) -> some View {
-        draft.background.color.color
+        CanvasBackground(color: UIColor(draft.background.color.color))
         .frame(width: size.width, height: size.height)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("画布")
-        .accessibilityIdentifier("editor-canvas-frame")
         .overlay {
             if let photo = draft.background.photo {
                 photoImage(photo, transform: draft.background.transform, size: size)
@@ -1196,6 +1193,23 @@ private enum EditorAddAction { case text, image }
 private enum EditorPhotoTarget: Hashable, Identifiable {
     case cell(UUID), image(UUID), background, newImage
     var id: Self { self }
+}
+
+private struct CanvasBackground: UIViewRepresentable {
+    let color: UIColor
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = true
+        view.accessibilityLabel = "画布"
+        view.accessibilityIdentifier = "editor-canvas-frame"
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        view.backgroundColor = color
+    }
 }
 
 private struct EditorTouchUpdate {
